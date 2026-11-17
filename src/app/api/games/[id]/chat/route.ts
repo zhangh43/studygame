@@ -12,7 +12,7 @@ export const runtime = "nodejs";
 export const maxDuration = 300;
 
 const schema = z.object({ message: z.string().trim().min(1).max(12_000) });
-type GameRow = { id: string; threadId: string | null; revision: number };
+type GameRow = { kind: "game" | "project"; id: string; threadId: string | null; revision: number };
 const encoder = new TextEncoder();
 
 function htmlHash(html: string): string {
@@ -32,9 +32,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (!parsed.success) return NextResponse.json({ error: "Message is required." }, { status: 400 });
   const { id } = await context.params;
   const game = await queryOne<GameRow>(
-    `SELECT id, harness_thread_id AS "threadId", draft_revision AS revision
-       FROM games WHERE id = $1 AND tenant_id = $2`,
-    [id, session.tenantId],
+    `SELECT id, kind, harness_thread_id AS "threadId", draft_revision AS revision
+       FROM games WHERE id = $1 AND tenant_id = $2 AND (kind = 'game' OR creator_user_id = $3)`,
+    [id, session.tenantId, session.userId],
   );
   if (!game) return NextResponse.json({ error: "Game not found" }, { status: 404 });
 
@@ -61,7 +61,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       "INSERT INTO messages(tenant_id, game_id, role, content) VALUES ($1, $2, 'user', $3)",
       [session.tenantId, id, parsed.data.message],
     );
-    workspace = await ensureWorkspace(session.tenantId, id);
+    workspace = await ensureWorkspace(session.tenantId, id, game.kind);
     initialDraft = await readDraft(session.tenantId, id);
   } catch (error) {
     logError("generation.setup_failed", error, { traceId, jobId, gameId: id, tenantId: session.tenantId });
@@ -97,7 +97,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const stream = new ReadableStream({
     async start(controller) {
       let sessionId = game.threadId;
-      let assistantMessage = "The game was updated successfully.";
+      let assistantMessage = game.kind === "project" ? "The school management application was updated successfully." : "The game was updated successfully.";
       const send = (event: HarnessEvent | { type: "error"; message: string } | { type: "revision"; revision: number }) => {
         if (!clientConnected) return;
         try {
@@ -121,6 +121,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         const runHarness = async (message: string) => {
           for await (const event of getGameHarness().run({
             workspace,
+            kind: game.kind,
             sessionId,
             message,
             traceId,
@@ -148,13 +149,13 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         };
 
         await runHarness(parsed.data.message);
-        let validation = await validateDraft(session.tenantId, id);
+        let validation = await validateDraft(session.tenantId, id, game.kind);
         if (!validation.ok) {
           send({ type: "activity", message: "Repairing validation problems" });
           await runHarness(
-            `The generated index.html failed publication validation. Fix all of these problems without changing the requested game:\n- ${validation.errors.join("\n- ")}`,
+            `The generated index.html failed publication validation. Fix all of these problems without changing the requested application:\n- ${validation.errors.join("\n- ")}`,
           );
-          validation = await validateDraft(session.tenantId, id);
+          validation = await validateDraft(session.tenantId, id, game.kind);
         }
         if (!validation.ok) throw new Error(`Validation failed: ${validation.errors.join("; ")}`);
         if (htmlHash(validation.html) === initialDraftHash) {

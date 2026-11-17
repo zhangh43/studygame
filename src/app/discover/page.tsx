@@ -17,7 +17,7 @@ export default async function DiscoverPage() {
          JOIN users u ON u.id = g.creator_user_id
          LEFT JOIN game_stars gs ON gs.game_id = g.id
          LEFT JOIN game_comments gc ON gc.game_id = g.id
-        WHERE g.status = 'published'
+        WHERE g.status = 'published' AND g.kind = 'game'
         GROUP BY g.id, u.id
         ORDER BY g.updated_at DESC
         LIMIT 60`,

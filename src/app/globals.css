@@ -235,3 +235,13 @@ button:disabled { cursor: wait; opacity: .6; }
 .admin-user-actions { display: grid; gap: .5rem; min-width: 8rem; }
 .danger-button { color: #a63522; border-color: #e5b9b0; }
 .danger-button:hover { background: #fff0ed; }
+
+/* Projects share the studio layout with a calm school SaaS accent. */
+.project-theme { --accent: #21664e; --accent-dark: #184d3c; --ink: #273b33; --paper: #f8f9f6; --panel: #fff; --line: #e9ece6; }
+.project-theme .preview-panel { background: #eaf1eb; }
+.project-theme .primary-button, .project-theme .send-button { background: #21664e; color: #fff; }
+.project-theme .game-thumb { background: #eaf1eb; color: #21664e; }
+.project-theme .chat-intro > span { color: #21664e; }
+.main-nav a[aria-current="page"] { color: #21664e; box-shadow: inset 0 -2px #21664e; }
+.main-nav { flex-wrap: wrap; }
+@media (max-width: 900px) { .social-topbar { flex-wrap: wrap; } .main-nav { order: 3; width: 100%; gap: 16px; } }

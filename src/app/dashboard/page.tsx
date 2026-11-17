@@ -14,7 +14,7 @@ export default async function DashboardPage() {
             g.published_revision AS "publishedRevision", g.updated_at::text AS "updatedAt",
             count(gs.user_id)::int AS "starCount"
        FROM games g LEFT JOIN game_stars gs ON gs.game_id = g.id
-      WHERE g.tenant_id = $1 GROUP BY g.id ORDER BY g.updated_at DESC`,
+      WHERE g.tenant_id = $1 AND g.kind = 'game' GROUP BY g.id ORDER BY g.updated_at DESC`,
     [session.tenantId],
   );
   return (

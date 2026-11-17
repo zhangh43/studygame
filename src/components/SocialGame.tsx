@@ -1,5 +1,6 @@
 "use client";
 
+import { ProjectFrame } from "@/components/ProjectFrame";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
@@ -25,7 +26,7 @@ type PublicGame = {
   viewerStarred: boolean;
 };
 
-export function SocialGame({ game: initialGame, initialComments, signedIn }: { game: PublicGame; initialComments: PublicComment[]; signedIn: boolean }) {
+export function SocialGame({ game: initialGame, initialComments, signedIn, kind = "game" }: { kind?: "game" | "project"; game: PublicGame; initialComments: PublicComment[]; signedIn: boolean }) {
   const router = useRouter();
   const { locale, t } = useI18n();
   const [game, setGame] = useState(initialGame);
@@ -38,11 +39,14 @@ export function SocialGame({ game: initialGame, initialComments, signedIn }: { g
     if (!signedIn) { router.push("/login"); return; }
     setBusy(true);
     setError("");
-    const response = await fetch(`/api/social/games/${game.id}/star`, { method: game.viewerStarred ? "DELETE" : "POST" });
-    const result = await response.json().catch(() => ({}));
-    if (response.ok) setGame((current) => ({ ...current, viewerStarred: result.starred, starCount: result.starCount }));
-    else setError(translateApiError(locale, result.error, t("social.starError")));
-    setBusy(false);
+    try {
+      const response = await fetch(`/api/social/games/${game.id}/star`, { method: game.viewerStarred ? "DELETE" : "POST" });
+      const result = await response.json();
+      if (!response.ok) throw new Error(translateApiError(locale, result.error, t("social.starError")));
+      setGame(current => ({ ...current, viewerStarred: result.starred, starCount: result.starCount }));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : t("social.starError"));
+    } finally { setBusy(false); }
   }
 
   async function addComment(event: FormEvent) {
@@ -52,28 +56,26 @@ export function SocialGame({ game: initialGame, initialComments, signedIn }: { g
     if (!text || busy) return;
     setBusy(true);
     setError("");
-    const response = await fetch(`/api/social/games/${game.id}/comments`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ body: text }),
-    });
-    const result = await response.json().catch(() => ({}));
-    if (response.ok) {
-      setComments((current) => [result.comment, ...current]);
-      setGame((current) => ({ ...current, commentCount: current.commentCount + 1 }));
+    try {
+      const response = await fetch(`/api/social/games/${game.id}/comments`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body: text }) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(translateApiError(locale, result.error, t("social.commentError")));
+      setComments(current => [result.comment, ...current]);
+      setGame(current => ({ ...current, commentCount: current.commentCount + 1 }));
       setBody("");
-    } else setError(translateApiError(locale, result.error, t("social.commentError")));
-    setBusy(false);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : t("social.commentError"));
+    } finally { setBusy(false); }
   }
 
   return (
-    <main className="play-layout">
+    <main className={`play-layout ${kind === "project" ? "project-theme" : ""}`}>
       <section className="public-game-stage">
         <div className="public-game-heading">
-          <div><p className="eyebrow">{t("social.game")}</p><h1>{game.title}</h1><p>{t("social.createdBy")} <Link href={`/creators/${game.creatorId}`}>{game.creatorName}</Link></p></div>
-          <button className={`star-button ${game.viewerStarred ? "starred" : ""}`} disabled={busy} onClick={toggleStar}>★ {game.starCount}</button>
+          <div><p className="eyebrow">{t(kind === "project" ? "project.published" : "social.game")}</p><h1>{game.title}</h1><p>{t("social.createdBy")} <Link href={`/creators/${game.creatorId}`}>{game.creatorName}</Link></p></div>
+          <button className={`star-button ${game.viewerStarred ? "starred" : ""}`} aria-pressed={game.viewerStarred} disabled={busy} onClick={toggleStar}>★ {game.starCount}</button>
         </div>
-        <div className="public-game-frame"><iframe src={`/g/${game.publicSlug}`} title={game.title} sandbox="allow-scripts" /></div>
+        <div className="public-game-frame">{kind === "project" ? <ProjectFrame projectId={game.id} src={`/p/${game.publicSlug}`} title={game.title} /> : <iframe src={`/g/${game.publicSlug}`} title={game.title} sandbox="allow-scripts" />}</div>
       </section>
       <aside className="comments-panel">
         <div className="comments-heading"><h2>{t("social.comments")}</h2><span>{game.commentCount}</span></div>

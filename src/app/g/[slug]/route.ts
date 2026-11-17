@@ -15,7 +15,7 @@ export async function GET(_request: Request, context: { params: Promise<{ slug: 
     `SELECT gv.artifact_path AS "artifactPath", gv.sha256
        FROM games g
        JOIN game_versions gv ON gv.game_id = g.id AND gv.revision = g.published_revision
-      WHERE g.public_slug = $1 AND g.status = 'published'`,
+      WHERE g.public_slug = $1 AND g.status = 'published' AND g.kind = 'game'`,
     [slug],
   );
   if (!published) return new Response("Game not found", { status: 404 });

@@ -1,6 +1,6 @@
 # Arcade Forge
 
-Arcade Forge is a multi-tenant web service for creating small, self-contained browser games through conversation. Users own private game workspaces and persistent coding sessions, then publish validated, immutable versions at `/g/<public-slug>`.
+Arcade Forge is a multi-tenant web service for creating browser games and school course management SaaS projects through conversation. Users own private game workspaces and persistent coding sessions, then publish validated, immutable versions at `/g/<public-slug>`.
 
 The first harness adapter uses the server-side [OpenAI Codex SDK](https://learn.chatgpt.com/docs/codex-sdk). The application-facing interface is provider-neutral, so another coding harness can be added later without changing the UI or game data model.
 
@@ -44,7 +44,7 @@ Publishing never exposes the writable workspace. It copies a validated `index.ht
 
 Requirements:
 
-- Node.js 20.9 or newer
+- Node.js 24 or newer (the project runtime uses built-in SQLite)
 - PostgreSQL 15 or newer, or Docker
 - An OpenAI API key with Codex access
 
@@ -173,3 +173,44 @@ Choose a course and create 10–20 numbered lessons. Each lesson has independent
 Admin validation runs with `npm test`. The HTTP/database integration test is opt-in: start the app against a freshly migrated disposable PostgreSQL database, then run `ADMIN_TEST_URL=http://127.0.0.1:3109 ADMIN_TEST_DATABASE_URL=postgres://… npm test`. It creates test users/games and changes settings/passwords in that database, so do not point it at a shared or production database.
 
 User management displays separate editable display-name and username/email columns, plus a separate join date. Login identifiers are trimmed, lowercased, and unique. The administrator account is protected. Deleting a regular user requires confirmation and transactionally removes their games and associated database records, comments, stars, memberships, and sessions. Shared studios and course/group evaluations are preserved. Existing generated files may remain on disk, but deleted games are no longer served by the app.
+
+
+## School SaaS projects
+
+The platform continues to use **PostgreSQL** for platform users, sessions, workshops, games/projects, chat history, publication versions, comments, stars and administration. Existing PostgreSQL configuration, migrations, pooling and backups remain in use. Apply `npm run db:migrate` to add migration `005_projects.sql`; no platform data conversion is required.
+
+**My project** (`/projects`) sits immediately after **My workshop**. Each platform user can create **one** SaaS project. A PostgreSQL partial unique index enforces the limit, including concurrent requests; games remain unlimited. Opening My project creates the user’s single empty workspace on first use and opens that same workspace on later visits.
+
+Chat remains on the left and the live webpage on the right. Publishing creates the social page `/project/<slug>` and sandboxed document `/p/<slug>`. **Discovery project** (`/discover-projects`) lists published school SaaS projects, with platform-account comments and stars. Game Discovery and leaderboards exclude projects.
+
+### Independent school databases
+
+Each SaaS project owns a separate server-local SQLite file:
+
+```text
+PROJECT_DATA_ROOT/<platform-tenant-id>/<project-id>/school.sqlite
+```
+
+`PROJECT_DATA_ROOT` defaults to `./data/projects`; Docker sets `/app/data/projects` on the existing `game_data` volume. An empty database file is created with the project. It has no application tables or records initially. The student-built application’s first explicit school setup operation initializes the supported backend schema. Preview, generation and publishing preserve the database. Publication snapshots contain frontend code, not school records or credentials. Back up each SQLite database with SQLite's backup API, or stop the application before copying the database and WAL files. Platform PostgreSQL backups remain separate.
+
+Each database stores its school's **own accounts, password hashes, sessions, roles, course records, enrollments, attendance, follow-ups, portfolios, surveys, and photo BLOBs**. School usernames can be reused in different projects. School sessions cannot access another project; platform sessions do not grant school-data access. Public visitors can open the published sign-in page and use school credentials without registering for the platform.
+
+When the student builds school sign-in, only the platform project creator can configure the first school administrator through the generated setup form. No default school password is provided. School administrators create school users with administrator, teacher, homeroom or student roles, and configure courses, teaching assignments and enrollments. Server checks restrict teachers to assigned courses, students to their own records and homeroom teachers to their own class. Private school records and photos are not exposed through public Discovery or comments.
+
+### Supported generated-app runtime
+
+The mentor prompt in `src/lib/harness/project-prompt.ts` keeps the application within school courses and student growth. It explicitly distinguishes the platform's PostgreSQL database from each project's SQLite database and documents the injected `window.schoolProject` SDK. The coding agent edits the self-contained `index.html`; it cannot run arbitrary server code or SQL.
+
+The trusted SDK provides independent school setup/sign-in/sign-out, authorized users and records, versioned saves, confirmed lesson submissions, follow-up completion, surveys and authenticated photo operations. School sessions use HttpOnly cookies managed by the host. All mutations must be awaited; stale versions fail with HTTP 409 rather than overwriting newer records. Submitted lessons and follow-up changes are atomic. Photos accept 1–12 JPG/PNG/WEBP files per batch, up to 8 MB per photo, with validation and idempotent retry using a stable batch UUID. Files and photo metadata are committed together in the project's SQLite database.
+
+The initial webpage is blank. Students use chat to build the SaaS interface, including school setup and sign-in when needed, on the supported backend. The runtime does not provide arbitrary attachment types, XLSX parsing, school-user deletion or password-reset flows; the mentor must label unsupported actions and must not claim they work. AI-generated workflows still require feature-specific verification.
+
+### Project verification
+
+`npm test` includes separate SQLite school isolation, account/session isolation, role boundaries, optimistic conflicts, lesson/follow-up consistency, photo permissions and upload-retry checks. The PostgreSQL HTTP suite also verifies the one-project limit, independent school sign-in, platform/game separation, publishing and preserved school data after republishing:
+
+```bash
+PROJECT_TEST_URL=http://localhost:3333 PROJECT_TEST_DATABASE_URL=postgres://… npm test
+```
+
+Use a disposable, migrated PostgreSQL database and temporary `WORKSPACE_ROOT`, `PUBLISHED_ROOT` and `PROJECT_DATA_ROOT`. Do not point integration tests at production. Live Codex generation and browser/mobile layout need separate checks.

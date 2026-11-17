@@ -14,8 +14,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   const { id } = await context.params;
   const result = await db.query(
     `UPDATE games SET title = $1, updated_at = now()
-      WHERE id = $2 AND tenant_id = $3 RETURNING id`,
-    [parsed.data.title, id, session.tenantId],
+      WHERE id = $2 AND tenant_id = $3 AND (kind = 'game' OR creator_user_id = $4) RETURNING id`,
+    [parsed.data.title, id, session.tenantId, session.userId],
   );
   if (!result.rowCount) return NextResponse.json({ error: "Not found" }, { status: 404 });
   return NextResponse.json({ ok: true });

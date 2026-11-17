@@ -45,6 +45,7 @@ services:
       HARNESS_PROVIDER: codex
       WORKSPACE_ROOT: /app/data/workspaces
       PUBLISHED_ROOT: /app/data/published
+      PROJECT_DATA_ROOT: /app/data/projects
     volumes:
       - game_data:/app/data
       - codex_state:/home/node/.codex

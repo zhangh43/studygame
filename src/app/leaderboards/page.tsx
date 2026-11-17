@@ -19,7 +19,7 @@ export default async function LeaderboardsPage() {
          FROM games g JOIN users u ON u.id = g.creator_user_id
          LEFT JOIN game_stars gs ON gs.game_id = g.id
          LEFT JOIN game_comments gc ON gc.game_id = g.id
-        WHERE g.status = 'published'
+        WHERE g.status = 'published' AND g.kind = 'game'
         GROUP BY g.id, u.id
         ORDER BY count(DISTINCT gs.user_id) DESC, g.updated_at DESC
         LIMIT 12`,
@@ -27,7 +27,7 @@ export default async function LeaderboardsPage() {
     db.query<CreatorRank>(
       `SELECT u.id, u.display_name AS name, count(gs.user_id)::int AS "starCount",
               count(DISTINCT g.id)::int AS "gameCount"
-         FROM users u JOIN games g ON g.creator_user_id = u.id AND g.status = 'published'
+         FROM users u JOIN games g ON g.creator_user_id = u.id AND g.status = 'published' AND g.kind = 'game'
          LEFT JOIN game_stars gs ON gs.game_id = g.id
         GROUP BY u.id
         ORDER BY count(gs.user_id) DESC, count(DISTINCT g.id) DESC, u.display_name

@@ -23,7 +23,7 @@ export default async function GamePage({ params }: { params: Promise<{ id: strin
   const game = await queryOne<Game>(
     `SELECT id, title, status, public_slug AS "publicSlug", draft_revision AS "draftRevision",
             published_revision AS "publishedRevision"
-       FROM games WHERE id = $1 AND tenant_id = $2`,
+       FROM games WHERE id = $1 AND tenant_id = $2 AND kind = 'game'`,
     [id, session.tenantId],
   );
   if (!game) notFound();

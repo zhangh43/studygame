@@ -2,6 +2,7 @@ import path from "node:path";
 import { Codex, type ThreadEvent, type ThreadItem } from "@openai/codex-sdk";
 import { AsyncSemaphore } from "@/lib/async-semaphore";
 import { config } from "@/lib/config";
+import { buildProjectPrompt } from "@/lib/harness/project-prompt";
 import { buildGamePrompt } from "@/lib/harness/prompt";
 import type { GameHarness, HarnessEvent, HarnessRequest } from "@/lib/harness/types";
 import { logError, logInfo, logWarn } from "@/lib/logging";
@@ -12,7 +13,7 @@ function activityFor(item: ThreadItem): HarnessEvent | null {
     case "file_change":
       return { type: "files", paths: item.changes.map((change) => path.basename(change.path)) };
     case "command_execution":
-      return { type: "activity", message: "Building and checking the game" };
+      return { type: "activity", message: "Building and checking the application" };
     case "reasoning":
       return { type: "activity", message: "Designing the next change" };
     case "error":
@@ -86,7 +87,7 @@ export class CodexHarness implements GameHarness {
       const thread = request.sessionId
         ? this.codex.resumeThread(request.sessionId, options)
         : this.codex.startThread(options);
-      const streamed = await thread.runStreamed(buildGamePrompt(request.message), {
+      const streamed = await thread.runStreamed((request.kind === "project" ? buildProjectPrompt : buildGamePrompt)(request.message), {
         signal: request.signal,
       });
 

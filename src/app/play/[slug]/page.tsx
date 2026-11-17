@@ -13,11 +13,11 @@ export default async function PlayPage({ params }: { params: Promise<{ slug: str
   const { slug } = await params;
   const game = await queryOne<PublicGame>(
     `SELECT g.id, g.title, g.public_slug AS "publicSlug", u.id AS "creatorId", u.display_name AS "creatorName",
-            (SELECT count(*)::int FROM game_stars gs WHERE gs.game_id = g.id) AS "starCount",
-            (SELECT count(*)::int FROM game_comments gc WHERE gc.game_id = g.id) AS "commentCount",
+            (SELECT count(*) FROM game_stars gs WHERE gs.game_id = g.id)::int AS "starCount",
+            (SELECT count(*) FROM game_comments gc WHERE gc.game_id = g.id)::int AS "commentCount",
             EXISTS(SELECT 1 FROM game_stars vs WHERE vs.game_id = g.id AND vs.user_id = $2::uuid) AS "viewerStarred"
        FROM games g JOIN users u ON u.id = g.creator_user_id
-      WHERE g.public_slug = $1 AND g.status = 'published'`,
+      WHERE g.public_slug = $1 AND g.status = 'published' AND g.kind = 'game'`,
     [slug, session?.userId ?? null],
   );
   if (!game) notFound();

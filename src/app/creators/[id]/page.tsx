@@ -15,7 +15,7 @@ export default async function CreatorPage({ params }: { params: Promise<{ id: st
     `SELECT u.id, u.display_name AS name,
             count(DISTINCT g.id)::int AS "gameCount", count(gs.user_id)::int AS "starCount"
        FROM users u
-       LEFT JOIN games g ON g.creator_user_id = u.id AND g.status = 'published'
+       LEFT JOIN games g ON g.creator_user_id = u.id AND g.status = 'published' AND g.kind = 'game'
        LEFT JOIN game_stars gs ON gs.game_id = g.id
       WHERE u.id = $1 GROUP BY u.id`,
     [id],
@@ -28,7 +28,7 @@ export default async function CreatorPage({ params }: { params: Promise<{ id: st
        FROM games g JOIN users u ON u.id = g.creator_user_id
        LEFT JOIN game_stars gs ON gs.game_id = g.id
        LEFT JOIN game_comments gc ON gc.game_id = g.id
-      WHERE g.creator_user_id = $1 AND g.status = 'published'
+      WHERE g.creator_user_id = $1 AND g.status = 'published' AND g.kind = 'game'
       GROUP BY g.id, u.id ORDER BY g.updated_at DESC`,
     [id],
   );

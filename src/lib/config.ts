@@ -32,6 +32,7 @@ export const config = {
   databasePoolMax: () => boundedInteger("DB_POOL_MAX", 30, 1, 90),
   appUrl: () => process.env.APP_URL ?? "http://localhost:3000",
   sessionSecret: () => required("SESSION_SECRET"),
+  projectDataRoot: () => path.resolve(/* turbopackIgnore: true */ process.env.PROJECT_DATA_ROOT ?? "./data/projects"),
   workspaceRoot: () => path.resolve(/* turbopackIgnore: true */ process.env.WORKSPACE_ROOT ?? "./data/workspaces"),
   publishedRoot: () => path.resolve(/* turbopackIgnore: true */ process.env.PUBLISHED_ROOT ?? "./data/published"),
   harnessProvider: () => process.env.HARNESS_PROVIDER ?? "codex",

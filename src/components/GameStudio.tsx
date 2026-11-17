@@ -1,5 +1,6 @@
 "use client";
 
+import { ProjectFrame } from "@/components/ProjectFrame";
 import { FormEvent, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/components/I18nProvider";
 import { translateApiError, type MessageKey } from "@/lib/i18n";
@@ -28,12 +29,14 @@ type StreamEvent =
   | { type: "error"; message: string }
   | { type: "session" | "done" };
 
-export function GameStudio({ game: initialGame, initialMessages }: { game: Game; initialMessages: StudioMessage[] }) {
+export function GameStudio({ game: initialGame, initialMessages, kind = "game" }: { kind?: "game" | "project"; game: Game; initialMessages: StudioMessage[] }) {
+  const project = kind === "project";
   const { locale, t } = useI18n();
   const [game, setGame] = useState(initialGame);
   const [messages, setMessages] = useState(initialMessages);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const [publishing, setPublishing] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -41,7 +44,7 @@ export function GameStudio({ game: initialGame, initialMessages }: { game: Game;
 
   function localizeActivity(activity: string) {
     const keys: Record<string, MessageKey> = {
-      "Building and checking the game": "studio.activity.building",
+      "Building and checking the application": project ? "project.building" : "studio.activity.building",
       "Designing the next change": "studio.activity.designing",
       "Waiting for an available coding slot": "studio.activity.waiting",
       "Codex is working": "studio.activity.working",
@@ -64,14 +67,14 @@ export function GameStudio({ game: initialGame, initialMessages }: { game: Game;
   async function sendMessage(event: FormEvent) {
     event.preventDefault();
     const text = message.trim();
-    if (!text || busy) return;
+    if (!text || busy || publishing) return;
     setMessage("");
     setBusy(true);
     setError("");
     setStatus(t("studio.starting"));
     const optimistic: StudioMessage = { id: `local-${Date.now()}`, role: "user", content: text, createdAt: new Date().toISOString() };
     setMessages((current) => [...current, optimistic]);
-    const assistant = { value: t("studio.success") };
+    const assistant = { value: t(project ? "project.success" : "studio.success") };
 
     try {
       const response = await fetch(`/api/games/${game.id}/chat`, {
@@ -112,46 +115,48 @@ export function GameStudio({ game: initialGame, initialMessages }: { game: Game;
     }
   }
 
-  async function togglePublish() {
+  async function changePublication(publish: boolean) {
+    if (busy || publishing) return;
+    setPublishing(true);
     setError("");
-    const publishing = game.status !== "published";
-    const response = await fetch(`/api/games/${game.id}/publish`, { method: publishing ? "POST" : "DELETE" });
-    const result = await response.json();
-    if (!response.ok) return setError(translateApiError(locale, result.error, t("studio.publishError")));
-    setGame((current) => ({
-      ...current,
-      status: publishing ? "published" : "draft",
-      publishedRevision: publishing ? current.draftRevision : current.publishedRevision,
-    }));
+    try {
+      const response = await fetch(`/api/games/${game.id}/publish`, { method: publish ? "POST" : "DELETE" });
+      const result = await response.json();
+      if (!response.ok) throw new Error(translateApiError(locale, result.error, t("studio.publishError")));
+      setGame(current => ({ ...current, status: publish ? "published" : "draft", publishedRevision: publish ? current.draftRevision : current.publishedRevision }));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : t("studio.publishError"));
+    } finally { setPublishing(false); }
   }
 
   return (
-    <div className="studio-grid">
+    <div className={`studio-grid ${project ? "project-theme" : ""}`}>
       <section className="chat-panel">
         <div className="message-list" aria-live="polite">
           {messages.length === 0 && (
-            <div className="chat-intro"><span>✦</span><h2>{t("studio.introTitle")}</h2><p>{t("studio.introText")}</p></div>
+            <div className="chat-intro"><span>✦</span><h2>{t(project ? "project.introTitle" : "studio.introTitle")}</h2><p>{t(project ? "project.introText" : "studio.introText")}</p></div>
           )}
           {messages.map((item) => <div className={`message ${item.role}`} key={item.id}><span>{item.role === "user" ? t("studio.you") : "Forge"}</span><p>{item.content}</p></div>)}
           {busy && <div className="activity"><i /><span>{status || t("studio.working")}</span></div>}
           {error && <p className="form-error" role="alert">{error}</p>}
         </div>
         <form className="composer" onSubmit={sendMessage}>
-          <textarea value={message} onChange={(event) => setMessage(event.target.value)} placeholder={t("studio.prompt")} maxLength={12000} disabled={busy} />
-          <button className="send-button" disabled={busy || !message.trim()} aria-label={t("studio.send")}>↑</button>
+          <textarea value={message} onChange={(event) => setMessage(event.target.value)} placeholder={t(project ? "project.prompt" : "studio.prompt")} maxLength={12000} disabled={busy || publishing} />
+          <button className="send-button" disabled={busy || publishing || !message.trim()} aria-label={t("studio.send")}>↑</button>
         </form>
       </section>
       <section className="preview-panel">
         <div className="preview-toolbar">
           <div><strong>{t("studio.liveDraft")}</strong><span>{t("studio.revision", { revision: game.draftRevision })}</span></div>
           <div className="preview-actions">
-            {game.status === "published" && <a className="secondary-button" href={`/play/${game.publicSlug}`} target="_blank">{t("studio.openPublished")}</a>}
-            <button className={game.status === "published" ? "secondary-button" : "primary-button"} onClick={togglePublish}>{t(game.status === "published" ? "common.unpublish" : "common.publish")}</button>
+            {game.status === "published" && <a className="secondary-button" href={`/${project ? "project" : "play"}/${game.publicSlug}`} target="_blank">{t("studio.openPublished")}</a>}
+            {game.status === "published" && game.publishedRevision !== game.draftRevision && <button className="primary-button" disabled={busy || publishing} onClick={() => changePublication(true)}>{t("studio.publishUpdates")}</button>}
+            <button className={game.status === "published" ? "secondary-button" : "primary-button"} disabled={busy || publishing} onClick={() => changePublication(game.status !== "published")}>{t(game.status === "published" ? "common.unpublish" : "common.publish")}</button>
           </div>
         </div>
         <div className="browser-frame">
           <div className="browser-bar"><i /><i /><i /><span>/draft/{game.id.slice(0, 8)}</span></div>
-          <iframe ref={iframeRef} title={`${game.title} preview`} src={previewUrl} sandbox="allow-scripts" />
+          {project ? <ProjectFrame projectId={game.id} title={game.title} src={previewUrl} /> : <iframe ref={iframeRef} title={`${game.title} preview`} src={previewUrl} sandbox="allow-scripts" />}
         </div>
       </section>
     </div>

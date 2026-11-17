@@ -1,11 +1,16 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readFile, stat, writeFile, copyFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { config } from "@/lib/config";
+import { ProjectStore, projectDatabasePath } from "@/lib/project-store";
+import { PROJECT_POLICY } from "@/lib/harness/project-prompt";
 import { GAME_POLICY } from "@/lib/harness/prompt";
 import { configuredProtectedValues } from "@/lib/secrets";
 
 const MAX_HTML_BYTES = 2 * 1024 * 1024;
+
+const PROJECT_STARTER_HTML = `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>课程管理 SaaS</title><style>body{margin:0;min-height:100vh;background:#F8F9F6}</style></head><body></body></html>`;
 
 const STARTER_HTML = `<!doctype html>
 <html lang="en">
@@ -40,19 +45,20 @@ export function workspacePath(tenantId: string, gameId: string): string {
   return safeScopedPath(config.workspaceRoot(), tenantId, gameId);
 }
 
-export async function ensureWorkspace(tenantId: string, gameId: string): Promise<string> {
+export async function ensureWorkspace(tenantId: string, gameId: string, kind: "game" | "project" = "game"): Promise<string> {
   const workspace = workspacePath(tenantId, gameId);
+  if (kind === "project") new ProjectStore(projectDatabasePath(tenantId, gameId)).close();
   await mkdir(workspace, { recursive: true });
   await writeFile(
     path.join(workspace, "AGENTS.md"),
-    `# Game workspace instructions\n\n${GAME_POLICY}\n`,
+    `# Workspace instructions\n\n${kind === "project" ? PROJECT_POLICY : GAME_POLICY}\n`,
     "utf8",
   );
   const htmlPath = path.join(workspace, "index.html");
   try {
     await stat(htmlPath);
   } catch {
-    await writeFile(htmlPath, STARTER_HTML, { encoding: "utf8", flag: "wx" });
+    await writeFile(htmlPath, kind === "project" ? PROJECT_STARTER_HTML : STARTER_HTML, { encoding: "utf8", flag: "wx" });
   }
   return workspace;
 }
@@ -69,7 +75,7 @@ export async function writeDraft(tenantId: string, gameId: string, html: string)
 
 export type ValidationResult = { ok: true; html: string } | { ok: false; errors: string[] };
 
-export async function validateDraft(tenantId: string, gameId: string): Promise<ValidationResult> {
+export async function validateDraft(tenantId: string, gameId: string, kind: "game" | "project" = "game"): Promise<ValidationResult> {
   let html: string;
   const file = path.join(workspacePath(tenantId, gameId), "index.html");
   try {
@@ -88,10 +94,12 @@ export async function validateDraft(tenantId: string, gameId: string): Promise<V
     errors.push("index.html must contain html and body elements");
   }
   const forbidden: Array<[RegExp, string]> = [
-    [/<\s*(iframe|object|embed|base|form)\b/i, "embedded documents and forms are not allowed"],
+    [/<\s*(iframe|object|embed|base)\b/i, "embedded documents are not allowed"],
+    [/<\s*form\b/i, "forms are not allowed in games"],
     [/\bhttps?:\/\//i, "external HTTP URLs are not allowed"],
     [/\b(fetch|XMLHttpRequest|WebSocket|EventSource)\s*\(/i, "network APIs are not allowed"],
     [/navigator\.sendBeacon\s*\(/i, "sendBeacon is not allowed"],
+    [/\b(postMessage|schoolProject\s*=)\b/i, "direct host bridge access is not allowed"],
     [/document\.cookie/i, "cookie access is not allowed"],
     [/\b(localStorage|sessionStorage)\b/i, "browser storage is not allowed"],
     [/window\.open\s*\(/i, "opening new windows is not allowed"],
@@ -100,6 +108,7 @@ export async function validateDraft(tenantId: string, gameId: string): Promise<V
     [/<link[^>]+href\s*=/i, "external stylesheets are not allowed"],
   ];
   for (const [pattern, message] of forbidden) {
+    if (kind === "project" && message === "forms are not allowed in games") continue;
     if (pattern.test(html)) errors.push(message);
   }
   for (const secret of configuredProtectedValues()) {
@@ -125,8 +134,9 @@ export async function snapshotPublishedGame(
   gameId: string,
   slug: string,
   revision: number,
+  kind: "game" | "project" = "game",
 ): Promise<{ artifactPath: string; sha256: string }> {
-  const validation = await validateDraft(tenantId, gameId);
+  const validation = await validateDraft(tenantId, gameId, kind);
   if (!validation.ok) throw new Error(validation.errors.join("; "));
   const targetDir = path.resolve(config.publishedRoot(), slug, String(revision));
   if (!targetDir.startsWith(`${config.publishedRoot()}${path.sep}`)) {
@@ -134,7 +144,7 @@ export async function snapshotPublishedGame(
   }
   await mkdir(targetDir, { recursive: true });
   const artifactPath = path.join(targetDir, "index.html");
-  await copyFile(path.join(workspacePath(tenantId, gameId), "index.html"), artifactPath);
+  await writeFile(artifactPath, validation.html, "utf8");
   return {
     artifactPath,
     sha256: createHash("sha256").update(validation.html).digest("hex"),
@@ -155,3 +165,5 @@ export const gameContentSecurityPolicy = [
   "frame-ancestors 'self'",
   "sandbox allow-scripts",
 ].join("; ");
+
+export const projectContentSecurityPolicy = gameContentSecurityPolicy.replace("sandbox allow-scripts", "sandbox allow-scripts allow-downloads");
