@@ -2,15 +2,13 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { config } from "@/lib/config";
-import { ProjectStore, projectDatabasePath } from "@/lib/project-store";
-import { PROJECT_POLICY } from "@/lib/harness/project-prompt";
+import { ensureProjectWorkspace, readProjectFiles, snapshotProject } from "@/lib/projects/files";
+import { workspacePath } from "@/lib/workspace";
+export { workspacePath } from "@/lib/workspace";
 import { GAME_POLICY } from "@/lib/harness/prompt";
 import { configuredProtectedValues } from "@/lib/secrets";
 
 const MAX_HTML_BYTES = 2 * 1024 * 1024;
-
-const PROJECT_STARTER_HTML = `<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>课程管理 SaaS</title><style>body{margin:0;min-height:100vh;background:#F8F9F6}</style></head><body></body></html>`;
 
 const STARTER_HTML = `<!doctype html>
 <html lang="en">
@@ -30,35 +28,20 @@ const STARTER_HTML = `<!doctype html>
 </html>
 `;
 
-function safeScopedPath(root: string, tenantId: string, gameId: string): string {
-  if (!/^[0-9a-f-]{36}$/i.test(tenantId) || !/^[0-9a-f-]{36}$/i.test(gameId)) {
-    throw new Error("Invalid workspace identifier");
-  }
-  const resolved = path.resolve(root, tenantId, gameId);
-  if (!resolved.startsWith(`${path.resolve(root)}${path.sep}`)) {
-    throw new Error("Workspace escaped its configured root");
-  }
-  return resolved;
-}
-
-export function workspacePath(tenantId: string, gameId: string): string {
-  return safeScopedPath(config.workspaceRoot(), tenantId, gameId);
-}
-
 export async function ensureWorkspace(tenantId: string, gameId: string, kind: "game" | "project" = "game"): Promise<string> {
+  if (kind === "project") return ensureProjectWorkspace(tenantId, gameId);
   const workspace = workspacePath(tenantId, gameId);
-  if (kind === "project") new ProjectStore(projectDatabasePath(tenantId, gameId)).close();
   await mkdir(workspace, { recursive: true });
   await writeFile(
     path.join(workspace, "AGENTS.md"),
-    `# Workspace instructions\n\n${kind === "project" ? PROJECT_POLICY : GAME_POLICY}\n`,
+    `# Workspace instructions\n\n${GAME_POLICY}\n`,
     "utf8",
   );
   const htmlPath = path.join(workspace, "index.html");
   try {
     await stat(htmlPath);
   } catch {
-    await writeFile(htmlPath, kind === "project" ? PROJECT_STARTER_HTML : STARTER_HTML, { encoding: "utf8", flag: "wx" });
+    await writeFile(htmlPath, STARTER_HTML, { encoding: "utf8", flag: "wx" });
   }
   return workspace;
 }
@@ -76,6 +59,9 @@ export async function writeDraft(tenantId: string, gameId: string, html: string)
 export type ValidationResult = { ok: true; html: string } | { ok: false; errors: string[] };
 
 export async function validateDraft(tenantId: string, gameId: string, kind: "game" | "project" = "game"): Promise<ValidationResult> {
+  if (kind === "project") {
+    try { return { ok: true, html: (await readProjectFiles(tenantId, gameId))["frontend/index.html"] }; } catch (error) { return { ok: false, errors: [error instanceof Error ? error.message : "Invalid project source"] }; }
+  }
   let html: string;
   const file = path.join(workspacePath(tenantId, gameId), "index.html");
   try {
@@ -108,7 +94,6 @@ export async function validateDraft(tenantId: string, gameId: string, kind: "gam
     [/<link[^>]+href\s*=/i, "external stylesheets are not allowed"],
   ];
   for (const [pattern, message] of forbidden) {
-    if (kind === "project" && message === "forms are not allowed in games") continue;
     if (pattern.test(html)) errors.push(message);
   }
   for (const secret of configuredProtectedValues()) {
@@ -136,6 +121,7 @@ export async function snapshotPublishedGame(
   revision: number,
   kind: "game" | "project" = "game",
 ): Promise<{ artifactPath: string; sha256: string }> {
+  if (kind === "project") return snapshotProject(tenantId, gameId, slug, revision);
   const validation = await validateDraft(tenantId, gameId, kind);
   if (!validation.ok) throw new Error(validation.errors.join("; "));
   const targetDir = path.resolve(config.publishedRoot(), slug, String(revision));
@@ -165,5 +151,3 @@ export const gameContentSecurityPolicy = [
   "frame-ancestors 'self'",
   "sandbox allow-scripts",
 ].join("; ");
-
-export const projectContentSecurityPolicy = gameContentSecurityPolicy.replace("sandbox allow-scripts", "sandbox allow-scripts allow-downloads");

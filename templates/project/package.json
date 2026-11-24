@@ -1,0 +1,7 @@
+{
+  "name": "course-management-saas",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node backend/server.mjs", "test": "node --test" },
+  "dependencies": {}
+}

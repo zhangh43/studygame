@@ -3,6 +3,10 @@ export type Locale = (typeof locales)[number];
 
 export const messages = {
   en: {
+    "project.source": "Project source",
+    "project.sourceLoading": "Loading frontend and backend source…",
+    "project.preview": "App preview",
+    "project.openPreview": "Open app ↗",
     "project.defaultTitle": "Course management SaaS",
     "project.opening": "Opening your empty project workspace…",
     "project.retry": "Retry",
@@ -21,7 +25,7 @@ export const messages = {
     "project.open": "Open webpage",
     "project.published": "COMMUNITY SCHOOL SAAS PROJECT",
     "project.introTitle": "What would you build for your school?",
-    "project.introText": "Describe a course, club, or student growth app. Your mentor will help you build it here. Your project has its own SQLite database, school accounts, roles, and photos.",
+    "project.introText": "Describe a course, club, or student growth app. Your mentor will help you build it here. Your project has its own frontend, backend, runtime and SQLite database.",
     "project.prompt": "e.g. Build a school club portal with rosters, attendance, and student reflections…",
     "project.discover.eyebrow": "BUILT FOR SCHOOL LIFE",
     "project.discover.title": "Discover school SaaS projects",
@@ -226,6 +230,10 @@ export const messages = {
     "social.commentError": "Could not post your comment.",
   },
   zh: {
+    "project.source": "项目源码",
+    "project.sourceLoading": "正在读取前端与后端源码……",
+    "project.preview": "应用预览",
+    "project.openPreview": "打开应用 ↗",
     "project.defaultTitle": "课程管理 SaaS",
     "project.opening": "正在打开你的空白项目工作区……",
     "project.retry": "重试",
@@ -244,7 +252,7 @@ export const messages = {
     "project.open": "打开网页",
     "project.published": "社区学校 SaaS 项目",
     "project.introTitle": "你想为学校创建什么应用？",
-    "project.introText": "描述你的课程、社团或学生成长应用，导师将帮助你实现。项目拥有独立的 SQLite 数据库、学校账号、权限与照片。",
+    "project.introText": "描述你的课程、社团或学生成长应用，导师将帮助你实现。项目拥有独立的前端、后端、运行环境与 SQLite 数据库。",
     "project.prompt": "例如：创建社团管理应用，包含学生名单、考勤与学生反思……",
     "project.discover.eyebrow": "为校园生活而创造",
     "project.discover.title": "发现学校 SaaS 项目",

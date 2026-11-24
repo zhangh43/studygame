@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { ProjectError, ProjectStore, projectDatabasePath, type SchoolUser } from "../src/lib/project-store";
+import { ProjectError, ProjectStore } from "../templates/project-legacy/backend/legacy-store.mjs";
 
 const isStatus = (status: number) => (error: unknown) => error instanceof ProjectError && error.status === status;
 test("opening a new school database leaves it empty until the app explicitly sets up school accounts", async () => {
@@ -57,7 +57,7 @@ test("each school has a physically separate SQLite file with independent account
     a.close(); a = new ProjectStore(aPath);
     assert.equal(a.get("Course","course")?.data.name,"Private to A");
     assert.ok(a.authenticate(login.token)); a.logout(login.token); assert.equal(a.authenticate(login.token),null);
-    assert.throws(()=>projectDatabasePath("../escape",randomUUID()),isStatus(400));
+    
   } finally { a.close(); b.close(); await rm(directory,{recursive:true,force:true}); }
 });
 

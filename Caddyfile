@@ -1,3 +1,9 @@
+{
+	on_demand_tls {
+		ask http://project-gateway:8080/_tls-check
+	}
+}
+
 {$DOMAIN:localhost} {
 	encode zstd gzip
 
@@ -21,5 +27,19 @@
 	log {
 		output stdout
 		format json
+	}
+}
+
+# Each project's hostname is approved by the gateway before a certificate is
+# issued. Configure wildcard DNS, not a wildcard HTTP redirect to the platform.
+https:// {
+	tls {
+		on_demand
+	}
+	reverse_proxy project-gateway:8080 {
+		flush_interval -1
+		transport http {
+			response_header_timeout 5m
+		}
 	}
 }

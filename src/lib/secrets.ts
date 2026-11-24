@@ -4,6 +4,9 @@ const PROTECTED_ENV_NAMES = [
   "DATABASE_URL",
   "SESSION_SECRET",
   "POSTGRES_PASSWORD",
+  "PROJECT_RUNNER_TOKEN",
+  "PROJECT_GATEWAY_TOKEN",
+  "PROJECT_PREVIEW_SECRET",
 ] as const;
 
 export function configuredProtectedValues(): Array<{ name: string; value: string }> {

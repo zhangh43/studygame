@@ -12,7 +12,6 @@ export function ProjectLauncher() {
   const fallback = t("dashboard.createError");
   useEffect(() => {
     let active = true;
-    setError("");
     async function open() {
       try {
         const response = await fetch("/api/games", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, kind: "project" }) });
@@ -35,6 +34,6 @@ export function ProjectLauncher() {
   }, [router, title, fallback, attempt]);
   return <section className="dashboard-content project-theme" aria-live="polite">
     <h1>{t("project.defaultTitle")}</h1>
-    {error ? <><p className="form-error" role="alert">{error}</p><button className="primary-button" onClick={() => setAttempt(value => value + 1)}>{t("project.retry")}</button></> : <p>{t("project.opening")}</p>}
+    {error ? <><p className="form-error" role="alert">{error}</p><button className="primary-button" onClick={() => { setError(""); setAttempt(value => value + 1); }}>{t("project.retry")}</button></> : <p>{t("project.opening")}</p>}
   </section>;
 }

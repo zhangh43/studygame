@@ -11,6 +11,8 @@ import { config } from "@/lib/config";
 
 const scrypt = promisify(scryptCallback);
 export const SESSION_COOKIE = "game_studio_session";
+// Host-prefixed cookies cannot be forged by generated apps on sibling origins.
+export function sessionCookieName() { return new URL(config.appUrl()).protocol === "https:" ? "__Host-platform_session" : SESSION_COOKIE; }
 const SESSION_DAYS = 30;
 
 export type Session = {
@@ -52,7 +54,7 @@ export async function createSession(userId: string, tenantId: string): Promise<v
     [tokenHash(token), userId, tenantId, expiresAt],
   );
   const cookieStore = await cookies();
-  cookieStore.set(SESSION_COOKIE, token, {
+  cookieStore.set(sessionCookieName(), token, {
     httpOnly: true,
     secure: new URL(config.appUrl()).protocol === "https:",
     sameSite: "lax",
@@ -63,13 +65,13 @@ export async function createSession(userId: string, tenantId: string): Promise<v
 
 export async function destroySession(): Promise<void> {
   const cookieStore = await cookies();
-  const token = cookieStore.get(SESSION_COOKIE)?.value;
+  const token = cookieStore.get(sessionCookieName())?.value;
   if (token) await db.query("DELETE FROM sessions WHERE token_hash = $1", [tokenHash(token)]);
-  cookieStore.delete(SESSION_COOKIE);
+  cookieStore.delete(sessionCookieName());
 }
 
 export async function getSession(): Promise<Session | null> {
-  const token = (await cookies()).get(SESSION_COOKIE)?.value;
+  const token = (await cookies()).get(sessionCookieName())?.value;
   if (!token) return null;
   return queryOne<Session>(
     `SELECT s.id AS "sessionId", u.id AS "userId", t.id AS "tenantId",

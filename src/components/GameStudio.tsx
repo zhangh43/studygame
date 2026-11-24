@@ -1,5 +1,6 @@
 "use client";
 
+import { ProjectSource } from "@/components/ProjectSource";
 import { ProjectFrame } from "@/components/ProjectFrame";
 import { FormEvent, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/components/I18nProvider";
@@ -36,6 +37,7 @@ export function GameStudio({ game: initialGame, initialMessages, kind = "game" }
   const [messages, setMessages] = useState(initialMessages);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const [showSource,setShowSource]=useState(false);
   const [publishing, setPublishing] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -149,14 +151,15 @@ export function GameStudio({ game: initialGame, initialMessages, kind = "game" }
         <div className="preview-toolbar">
           <div><strong>{t("studio.liveDraft")}</strong><span>{t("studio.revision", { revision: game.draftRevision })}</span></div>
           <div className="preview-actions">
-            {game.status === "published" && <a className="secondary-button" href={`/${project ? "project" : "play"}/${game.publicSlug}`} target="_blank">{t("studio.openPublished")}</a>}
+            {project&&<><button className="secondary-button" onClick={()=>setShowSource(value=>!value)}>{t(showSource?"project.preview":"project.source")}</button><a className="secondary-button" href={previewUrl} target="_blank" rel="noopener noreferrer">{t("project.openPreview")}</a></>}
+            {game.status === "published" && <a className="secondary-button" href={project?`/api/projects/${game.id}/open`:`/play/${game.publicSlug}`} target="_blank">{t("studio.openPublished")}</a>}
             {game.status === "published" && game.publishedRevision !== game.draftRevision && <button className="primary-button" disabled={busy || publishing} onClick={() => changePublication(true)}>{t("studio.publishUpdates")}</button>}
             <button className={game.status === "published" ? "secondary-button" : "primary-button"} disabled={busy || publishing} onClick={() => changePublication(game.status !== "published")}>{t(game.status === "published" ? "common.unpublish" : "common.publish")}</button>
           </div>
         </div>
         <div className="browser-frame">
           <div className="browser-bar"><i /><i /><i /><span>/draft/{game.id.slice(0, 8)}</span></div>
-          {project ? <ProjectFrame projectId={game.id} title={game.title} src={previewUrl} /> : <iframe ref={iframeRef} title={`${game.title} preview`} src={previewUrl} sandbox="allow-scripts" />}
+          {project&&showSource?<ProjectSource projectId={game.id}/>:project ? <ProjectFrame projectId={game.id} title={game.title} src={previewUrl} /> : <iframe ref={iframeRef} title={`${game.title} preview`} src={previewUrl} sandbox="allow-scripts" />}
         </div>
       </section>
     </div>

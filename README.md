@@ -2,7 +2,7 @@
 
 Arcade Forge is a multi-tenant web service for creating browser games and school course management SaaS projects through conversation. Users own private game workspaces and persistent coding sessions, then publish validated, immutable versions at `/g/<public-slug>`.
 
-The first harness adapter uses the server-side [OpenAI Codex SDK](https://learn.chatgpt.com/docs/codex-sdk). The application-facing interface is provider-neutral, so another coding harness can be added later without changing the UI or game data model.
+Game generation uses the server-side [OpenAI Codex SDK](https://learn.chatgpt.com/docs/codex-sdk). The application-facing interface is provider-neutral, so another coding harness can be added later without changing the UI or game data model.
 
 ## Included in this MVP
 
@@ -10,6 +10,7 @@ The first harness adapter uses the server-side [OpenAI Codex SDK](https://learn.
 - Persistent English/Chinese interface switching
 - Tenant-scoped games, messages, jobs, and artifacts in PostgreSQL
 - One persistent Codex thread and workspace per game
+- Independent full-stack school SaaS projects with isolated coding and runtime containers
 - Streaming harness activity into the chat UI
 - Browser-only, single-file game policy
 - File-size and unsafe-capability validation with one automatic repair attempt
@@ -175,42 +176,79 @@ Admin validation runs with `npm test`. The HTTP/database integration test is opt
 User management displays separate editable display-name and username/email columns, plus a separate join date. Login identifiers are trimmed, lowercased, and unique. The administrator account is protected. Deleting a regular user requires confirmation and transactionally removes their games and associated database records, comments, stars, memberships, and sessions. Shared studios and course/group evaluations are preserved. Existing generated files may remain on disk, but deleted games are no longer served by the app.
 
 
-## School SaaS projects
+## Isolated school SaaS projects
 
-The platform continues to use **PostgreSQL** for platform users, sessions, workshops, games/projects, chat history, publication versions, comments, stars and administration. Existing PostgreSQL configuration, migrations, pooling and backups remain in use. Apply `npm run db:migrate` to add migration `005_projects.sql`; no platform data conversion is required.
+The platform still uses **PostgreSQL** for users, sessions, games, project ownership, chat, publication versions, deployments, comments, stars and administration. It never serves a shared school-business API. Each user has one project, enforced by a PostgreSQL unique index. Games and game Discovery keep their original single-file browser runtime.
 
-**My project** (`/projects`) sits immediately after **My workshop**. Each platform user can create **one** SaaS project. A PostgreSQL partial unique index enforces the limit, including concurrent requests; games remain unlimited. Opening My project creates the user’s single empty workspace on first use and opens that same workspace on later visits.
-
-Chat remains on the left and the live webpage on the right. Publishing creates the social page `/project/<slug>` and sandboxed document `/p/<slug>`. **Discovery project** (`/discover-projects`) lists published school SaaS projects, with platform-account comments and stars. Game Discovery and leaderboards exclude projects.
-
-### Independent school databases
-
-Each SaaS project owns a separate server-local SQLite file:
+Opening **My project** creates a blank application on first use and reopens the same workspace later. Chat can edit the project's own frontend, backend, SQL migrations and tests. The school-course-and-growth system prompt is supplied on every turn. The source viewer shows the actual files; backend-only changes produce a new revision.
 
 ```text
-PROJECT_DATA_ROOT/<platform-tenant-id>/<project-id>/school.sqlite
+Platform UI / PostgreSQL
+  → private project runner (only this service has Docker control)
+    → per-project coding container + private Codex history
+    → per-project preview app + preview data volume
+    → per-project published app + published data volume
+Public project hostnames → gateway → corresponding isolated application
 ```
 
-`PROJECT_DATA_ROOT` defaults to `./data/projects`; Docker sets `/app/data/projects` on the existing `game_data` volume. An empty database file is created with the project. It has no application tables or records initially. The student-built application’s first explicit school setup operation initializes the supported backend schema. Preview, generation and publishing preserve the database. Publication snapshots contain frontend code, not school records or credentials. Back up each SQLite database with SQLite's backup API, or stop the application before copying the database and WAL files. Platform PostgreSQL backups remain separate.
+### Application contract
 
-Each database stores its school's **own accounts, password hashes, sessions, roles, course records, enrollments, attendance, follow-ups, portfolios, surveys, and photo BLOBs**. School usernames can be reused in different projects. School sessions cannot access another project; platform sessions do not grant school-data access. Public visitors can open the published sign-in page and use school credentials without registering for the platform.
+The fixed first-version stack is **Node.js 24 ES modules + HTML/CSS/JavaScript + SQLite**, with preinstalled `zod@4.6.7`. Projects use Node built-ins rather than installing packages or running arbitrary Docker builds. Each project owns these source files:
 
-When the student builds school sign-in, only the platform project creator can configure the first school administrator through the generated setup form. No default school password is provided. School administrators create school users with administrator, teacher, homeroom or student roles, and configure courses, teaching assignments and enrollments. Server checks restrict teachers to assigned courses, students to their own records and homeroom teachers to their own class. Private school records and photos are not exposed through public Discovery or comments.
+```text
+frontend/index.html, app.js, styles.css, ...
+backend/server.mjs, database.mjs, ...
+migrations/001_*.sql, ...
+tests/*.test.mjs
+package.json
+README.md
+```
 
-### Supported generated-app runtime
+The backend listens on `HOST=0.0.0.0`, `PORT=3000`, serves its own frontend, implements its own `/api/...` endpoints, and returns 200 at `/healthz` after successful initialization. Its persistent paths are `DATABASE_PATH=/data/app.sqlite` and `DATA_DIR=/data`. The initial database is empty. The frontend calls its own backend using normal same-origin `fetch`; new projects have no platform `schoolProject` SDK.
 
-The mentor prompt in `src/lib/harness/project-prompt.ts` keeps the application within school courses and student growth. It explicitly distinguishes the platform's PostgreSQL database from each project's SQLite database and documents the injected `window.schoolProject` SDK. The coding agent edits the self-contained `index.html`; it cannot run arbitrary server code or SQL.
+The generated application implements its own school accounts, scrypt password hashes, sessions, roles, courses, attendance, photos and other requested modules. These are application code and data, not platform PostgreSQL records. The platform owner ticket only authorizes first-administrator setup via a trusted `x-project-owner` header; it is not a school login. Role boundaries and feature workflows must also be tested in each generated application.
 
-The trusted SDK provides independent school setup/sign-in/sign-out, authorized users and records, versioned saves, confirmed lesson submissions, follow-up completion, surveys and authenticated photo operations. School sessions use HttpOnly cookies managed by the host. All mutations must be awaited; stale versions fail with HTTP 409 rather than overwriting newer records. Submitted lessons and follow-up changes are atomic. Photos accept 1–12 JPG/PNG/WEBP files per batch, up to 8 MB per photo, with validation and idempotent retry using a stable batch UUID. Files and photo metadata are committed together in the project's SQLite database.
+### Build, publish and data preservation
 
-The initial webpage is blank. Students use chat to build the SaaS interface, including school setup and sign-in when needed, on the supported backend. The runtime does not provide arbitrary attachment types, XLSX parsing, school-user deletion or password-reset flows; the mentor must label unsupported actions and must not claim they work. AI-generated workflows still require feature-specific verification.
+Source syntax and project tests run in a disposable container with no school data or network. The coding container mounts only that project's source and private Codex history; it receives the configured model-provider credentials, never platform PostgreSQL/session/container-control credentials or live school data. Preview and published apps have separate private networks and data volumes. Runtime containers are non-root, have a read-only root filesystem and source, drop all capabilities, prohibit privilege escalation, and have memory/CPU/process limits. They receive no platform or provider secrets and no Docker socket.
 
-### Project verification
+A deployment is validated against a copy of its database first. The runner retains the previous runtime and a rollback snapshot until PostgreSQL commits the new version. A failed build or startup restores the previous runtime/data. Publishing updates source while preserving published data; preview records and accounts are not automatically copied into the published school database. A new production school performs its own initial setup using the creator's **Open published** access link.
 
-`npm test` includes separate SQLite school isolation, account/session isolation, role boundaries, optimistic conflicts, lesson/follow-up consistency, photo permissions and upload-retry checks. The PostgreSQL HTTP suite also verifies the one-project limit, independent school sign-in, platform/game separation, publishing and preserved school data after republishing:
+`/project/<slug>` remains the social page with platform comments and stars. The application runs on `p-<project UUID without hyphens>.<PROJECT_APP_DOMAIN>`. Private previews use `preview-<UUID>.<PROJECT_APP_DOMAIN>` and expiring owner tickets. Unknown or unpublished runtimes are not publicly routed. Parent HTTPS login cookies use a host-prefixed name to prevent sibling applications from setting platform session cookies; existing HTTPS users will need to sign in again once after this upgrade.
+
+### Deployment
+
+See [DEPLOY_AZURE.md](./DEPLOY_AZURE.md). Use a project hostname below the platform hostname, for example platform `studio.example.com` and project base `projects.studio.example.com`. Add wildcard DNS for `*.projects.studio.example.com` pointing to the server. Caddy obtains individual certificates on demand only after the gateway approves an existing deployment. Larger installations should use a DNS-issued wildcard certificate to avoid per-host certificate issuance limits.
+
+Before onboarding a class, configure Docker's available address pools as described in that guide: each project needs separate preview, published and coding networks. Plan memory, storage and subnet capacity together.
 
 ```bash
-PROJECT_TEST_URL=http://localhost:3333 PROJECT_TEST_DATABASE_URL=postgres://… npm test
+node scripts/configure-projects.mjs --domain projects.studio.example.com
+docker compose --profile images build app project-runner project-gateway project-agent-image
+docker compose --profile https up -d db project-runner project-gateway app proxy
 ```
 
-Use a disposable, migrated PostgreSQL database and temporary `WORKSPACE_ROOT`, `PUBLISHED_ROOT` and `PROJECT_DATA_ROOT`. Do not point integration tests at production. Live Codex generation and browser/mobile layout need separate checks.
+The configuration helper preserves existing PostgreSQL, platform and model-provider settings and creates missing independent control/gateway/preview secrets without printing them. Keep `PROJECT_RESOURCE_PREFIX` unchanged after deployment. The runner is a trusted private control service and must never be exposed publicly; only its container has the Docker socket. Container isolation shares the host kernel; disk quotas, host patching, capacity and provider egress restrictions remain deployment responsibilities. Idle suspension and multi-host scheduling are not implemented in this first version.
+
+### Existing shared-runtime projects
+
+Existing HTML, messages and original SQLite files are preserved. On first opening a legacy project, its frontend is converted into a full source package with an **editable copy** of its former SDK and school backend under `frontend/legacy-sdk.js` and `backend/legacy-*.mjs`. That code now runs inside the project's own container. Old SQLite databases up to 128 MB are imported by consistent SQLite backup into isolated volumes without replacing an existing database. The old files remain on disk. Larger databases require an administrator-assisted import before publishing.
+
+Existing published projects must be opened and republished by their creators after upgrading so the isolated runtime is created. Old platform school API endpoints were removed. Future school logic changes are made in the project's own backend source.
+
+### Persistence and backups
+
+The `game_data` volume retains platform workspaces, source artifacts and legacy files. `project_runner_state` retains orchestration state. Project databases and Codex histories use separate Docker volumes labeled `course.managed`, `course.project`, `course.environment` and `course.role`; they are **not** inside `game_data`. Recreating an app container does not remove its data volume. Unpublishing stops public routing and retains data. Deleting a platform user stops both environments; retained source/data volumes are not automatically erased.
+
+For a consistent maintenance backup, stop the platform app, gateway and runner; stop their labeled project runtimes; back up PostgreSQL and all corresponding data/history/state volumes, including SQLite WAL files. Restore the registry, prefix and volumes together. Do not prune project volumes or assume a backup of `game_data` includes school databases.
+
+### Verification
+
+```bash
+npm run typecheck
+npm test
+npm run build
+npm run test:isolation
+```
+
+`test:isolation` requires Docker. It builds a deterministic test agent and starts a disposable PostgreSQL database, runner, gateway and production app. It checks chat-to-source deployment, private previews, distinct origins, resource/network/filesystem/credential boundaries, one project per user, source ownership, publishing, failed migration rollback, independent SQLite data, legacy school account/course migration, unpublishing/republishing and runner restart recovery. Only uniquely labeled test resources are removed. It uses no real model credentials or production records. The real Codex image is built separately; paid model generation and public DNS/TLS/browser behavior require environment-specific verification.

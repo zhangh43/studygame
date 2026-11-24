@@ -7,6 +7,8 @@ export type HarnessEvent =
 
 export type HarnessRequest = {
   kind?: "game" | "project";
+  projectId?: string;
+  tenantId?: string;
   workspace: string;
   sessionId?: string | null;
   message: string;

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSession, hashPassword, isTrustedMutation, verifyPassword } from "@/lib/auth";
 import { adminMutation, courseSheet, courseLessons, lessonEvaluations } from "@/lib/admin";
+import { stopProject } from "@/lib/projects/runner";
 import { db, transaction } from "@/lib/db";
 
 export const runtime = "nodejs";
@@ -60,6 +61,9 @@ export async function POST(request: Request) {
         // Lock the account so concurrent writes cannot leave newly created games behind.
         const account = await client.query("SELECT id FROM users WHERE id = $1 AND NOT is_admin FOR UPDATE", [data.userId]);
         if (!account.rowCount) return false;
+        const projects=await client.query<{id:string}>("SELECT id FROM games WHERE creator_user_id=$1 AND kind='project' FOR UPDATE",[data.userId]);
+        if(projects.rowCount && (await client.query("SELECT id FROM generation_jobs WHERE game_id=ANY($1::uuid[]) AND status='running'",[projects.rows.map(project=>project.id)])).rowCount)throw new Error("Wait for this user's project generation to finish before deleting the account.");
+        for(const project of projects.rows){await stopProject(project.id,"preview");await stopProject(project.id,"published");}
         await client.query("DELETE FROM games WHERE creator_user_id = $1", [data.userId]);
         await client.query("DELETE FROM users WHERE id = $1 AND NOT is_admin", [data.userId]);
         return true;

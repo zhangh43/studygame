@@ -2,17 +2,20 @@ import { createHash, randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getSession, isTrustedMutation } from "@/lib/auth";
-import { db, queryOne } from "@/lib/db";
+import { db, queryOne, transaction } from "@/lib/db";
 import { ensureWorkspace, readDraft, validateDraft, writeDraft } from "@/lib/game-files";
-import { getGameHarness, type HarnessEvent } from "@/lib/harness";
+import { getGameHarness, getProjectHarness, type HarnessEvent } from "@/lib/harness";
+import { readProjectFiles,writeProjectFiles,sourceHash,snapshotProject,type ProjectFiles } from "@/lib/projects/files";
+import { prepareProjectDeployment,saveDeployment } from "@/lib/projects/deployment";
+import { activateProject,finalizeProject,abortProject,projectOwnerUrl,runnerJson,RunnerUnavailable } from "@/lib/projects/runner";
 import { logError, logInfo, logWarn } from "@/lib/logging";
 import { redactProtectedValues } from "@/lib/secrets";
 
 export const runtime = "nodejs";
-export const maxDuration = 300;
+export const maxDuration = 1200;
 
 const schema = z.object({ message: z.string().trim().min(1).max(12_000) });
-type GameRow = { kind: "game" | "project"; id: string; threadId: string | null; revision: number };
+type GameRow = { slug: string; kind: "game" | "project"; id: string; threadId: string | null; revision: number };
 const encoder = new TextEncoder();
 
 function htmlHash(html: string): string {
@@ -32,11 +35,18 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (!parsed.success) return NextResponse.json({ error: "Message is required." }, { status: 400 });
   const { id } = await context.params;
   const game = await queryOne<GameRow>(
-    `SELECT id, kind, harness_thread_id AS "threadId", draft_revision AS revision
+    `SELECT id, public_slug AS slug, kind, harness_thread_id AS "threadId", draft_revision AS revision
        FROM games WHERE id = $1 AND tenant_id = $2 AND (kind = 'game' OR creator_user_id = $3)`,
     [id, session.tenantId, session.userId],
   );
   if (!game) return NextResponse.json({ error: "Game not found" }, { status: 404 });
+
+  if (game.kind === "project") {
+    try { projectOwnerUrl(id,"preview"); await runnerJson(`/v1/status/${id}/preview`); }
+    catch(error) { return NextResponse.json({error:error instanceof Error?error.message:"Project hosting is unavailable"},{status:503}); }
+  }
+  // A crashed generation must not keep the unique running-job lock forever.
+  await db.query("UPDATE generation_jobs SET status='failed',error='Generation worker expired',finished_at=now() WHERE game_id=$1 AND status='running' AND created_at<now()-interval '60 minutes'",[id]);
 
   let jobId: string;
   try {
@@ -55,14 +65,14 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   }
 
   let workspace: string;
-  let initialDraft: string;
+  let initialDraft: string | ProjectFiles;
   try {
     await db.query(
       "INSERT INTO messages(tenant_id, game_id, role, content) VALUES ($1, $2, 'user', $3)",
       [session.tenantId, id, parsed.data.message],
     );
     workspace = await ensureWorkspace(session.tenantId, id, game.kind);
-    initialDraft = await readDraft(session.tenantId, id);
+    initialDraft = game.kind === "project" ? await readProjectFiles(session.tenantId,id) : await readDraft(session.tenantId, id);
   } catch (error) {
     logError("generation.setup_failed", error, { traceId, jobId, gameId: id, tenantId: session.tenantId });
     await db.query(
@@ -71,7 +81,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     ).catch((databaseError) => logError("generation.job_update_failed", databaseError, { traceId, jobId }));
     return NextResponse.json({ error: `Generation setup failed. Reference: ${traceId}` }, { status: 500 });
   }
-  const initialDraftHash = htmlHash(initialDraft);
+  const initialDraftHash = typeof initialDraft === "string" ? htmlHash(initialDraft) : sourceHash(initialDraft);
+  let prepared = false, committed = false;
   const generationStartedAt = Date.now();
   let clientConnected = true;
   let disconnectLogged = false;
@@ -119,9 +130,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       if (request.signal.aborted) requestAborted();
       try {
         const runHarness = async (message: string) => {
-          for await (const event of getGameHarness().run({
+          for await (const event of (game.kind === "project" ? getProjectHarness() : getGameHarness()).run({
             workspace,
             kind: game.kind,
+            projectId: id,
+            tenantId: session.tenantId,
             sessionId,
             message,
             traceId,
@@ -149,32 +162,40 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         };
 
         await runHarness(parsed.data.message);
-        let validation = await validateDraft(session.tenantId, id, game.kind);
-        if (!validation.ok) {
-          send({ type: "activity", message: "Repairing validation problems" });
-          await runHarness(
-            `The generated index.html failed publication validation. Fix all of these problems without changing the requested application:\n- ${validation.errors.join("\n- ")}`,
-          );
-          validation = await validateDraft(session.tenantId, id, game.kind);
+        let artifact: {artifactPath:string;sha256:string} | null = null;
+        if (game.kind === "project") {
+          for (let attempt=0;attempt<2;attempt++) {
+            try {
+              const files=await readProjectFiles(session.tenantId,id);
+              if(sourceHash(files)===initialDraftHash) throw new Error("The coding agent completed without changing project source.");
+              await prepareProjectDeployment(session.tenantId,id,"preview",game.revision+1,files); prepared=true;
+              artifact=await snapshotProject(session.tenantId,id,game.slug,game.revision+1,files);
+              break;
+            } catch(error) {
+              if(attempt===1||error instanceof RunnerUnavailable)throw error;
+              send({type:"activity",message:"Repairing validation problems"});
+              await runHarness(`The isolated full-stack project failed source, tests or startup validation. Fix it without changing the course-management scope.\n${error instanceof Error?error.message:"Build failed"}`);
+            }
+          }
+        } else {
+          let validation=await validateDraft(session.tenantId,id);
+          if(!validation.ok){send({type:"activity",message:"Repairing validation problems"});await runHarness(`Fix index.html validation problems:\n${validation.errors.join("\n")}`);validation=await validateDraft(session.tenantId,id);}
+          if(!validation.ok)throw new Error(`Validation failed: ${validation.errors.join("; ")}`);
+          if(htmlHash(validation.html)===initialDraftHash)throw new Error("The coding agent completed without changing index.html.");
         }
-        if (!validation.ok) throw new Error(`Validation failed: ${validation.errors.join("; ")}`);
-        if (htmlHash(validation.html) === initialDraftHash) {
-          throw new Error("The coding agent completed without changing index.html.");
+        const updated=await transaction(async client=>{
+          const result=await client.query<{revision:number}>(`UPDATE games SET draft_revision=draft_revision+1,updated_at=now() WHERE id=$1 AND tenant_id=$2 RETURNING draft_revision AS revision`,[id,session.tenantId]);
+          if(artifact)await client.query(`INSERT INTO game_versions(tenant_id,game_id,revision,artifact_path,sha256) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(game_id,revision) DO UPDATE SET artifact_path=EXCLUDED.artifact_path,sha256=EXCLUDED.sha256`,[session.tenantId,id,result.rows[0].revision,artifact.artifactPath,artifact.sha256]);
+          await client.query("INSERT INTO messages(tenant_id,game_id,role,content) VALUES ($1,$2,'assistant',$3)",[session.tenantId,id,assistantMessage]);
+          await client.query("UPDATE generation_jobs SET status='succeeded',finished_at=now() WHERE id=$1",[jobId]);
+          if(prepared)await activateProject(id,"preview");
+          return result;
+        });
+        committed=true;
+        if(prepared) {
+          try { const deployment=await finalizeProject(id,"preview");await saveDeployment(id,"preview",updated.rows[0].revision,deployment.hash,"ready"); }
+          catch(error){logError("generation.preview_activation_pending",error,{traceId,gameId:id});}
         }
-
-        const updated = await db.query<{ revision: number }>(
-          `UPDATE games SET draft_revision = draft_revision + 1, updated_at = now()
-            WHERE id = $1 AND tenant_id = $2 RETURNING draft_revision AS revision`,
-          [id, session.tenantId],
-        );
-        await db.query(
-          "INSERT INTO messages(tenant_id, game_id, role, content) VALUES ($1, $2, 'assistant', $3)",
-          [session.tenantId, id, assistantMessage],
-        );
-        await db.query(
-          "UPDATE generation_jobs SET status = 'succeeded', finished_at = now() WHERE id = $1",
-          [jobId],
-        );
         logInfo("generation.succeeded", {
           traceId,
           jobId,
@@ -202,7 +223,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
           "UPDATE generation_jobs SET status = 'failed', error = $2, finished_at = now() WHERE id = $1",
           [jobId, `[${traceId}] ${message}`.slice(0, 2_000)],
         ).catch((databaseError) => logError("generation.job_update_failed", databaseError, { traceId, jobId }));
-        await writeDraft(session.tenantId, id, initialDraft).catch((restoreError) => {
+        if(prepared&&!committed)await abortProject(id,"preview").catch(error=>logError("generation.preview_abort_failed",error,{traceId,gameId:id}));
+        await (typeof initialDraft === "string" ? writeDraft(session.tenantId,id,initialDraft) : writeProjectFiles(session.tenantId,id,initialDraft)).catch((restoreError) => {
           logError("generation.draft_restore_failed", restoreError, { traceId, jobId, gameId: id });
         });
         const publicMessage = message.startsWith("Validation failed:")

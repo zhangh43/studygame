@@ -2,7 +2,6 @@ import path from "node:path";
 import { Codex, type ThreadEvent, type ThreadItem } from "@openai/codex-sdk";
 import { AsyncSemaphore } from "@/lib/async-semaphore";
 import { config } from "@/lib/config";
-import { buildProjectPrompt } from "@/lib/harness/project-prompt";
 import { buildGamePrompt } from "@/lib/harness/prompt";
 import type { GameHarness, HarnessEvent, HarnessRequest } from "@/lib/harness/types";
 import { logError, logInfo, logWarn } from "@/lib/logging";
@@ -87,7 +86,7 @@ export class CodexHarness implements GameHarness {
       const thread = request.sessionId
         ? this.codex.resumeThread(request.sessionId, options)
         : this.codex.startThread(options);
-      const streamed = await thread.runStreamed((request.kind === "project" ? buildProjectPrompt : buildGamePrompt)(request.message), {
+      const streamed = await thread.runStreamed(buildGamePrompt(request.message), {
         signal: request.signal,
       });
 

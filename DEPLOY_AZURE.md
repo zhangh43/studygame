@@ -1,6 +1,6 @@
 # Deploy Arcade Forge to an Azure VM
 
-This guide deploys the MVP as three Docker containers on one Ubuntu VM: the Caddy HTTPS proxy, Next.js/Codex application, and PostgreSQL. Persistent Docker volumes hold TLS state, the database, private game workspaces, published snapshots, and Codex thread state.
+This guide deploys the MVP as five persistent services on one Ubuntu VM: the Caddy HTTPS proxy, Next.js application, PostgreSQL, private project runner and project gateway, plus isolated project/coding containers created on demand. Persistent Docker volumes hold TLS state, the database, private game workspaces, published snapshots, and Codex thread state.
 
 ## 1. Create the VM
 
@@ -68,8 +68,11 @@ chmod 600 .env
 
 ## 4. Build and launch
 
+First configure project hosting using section 5 below, including wildcard DNS and the helper that generates the three internal secrets. This setup is required for a fresh installation as well as an upgrade.
+
 ```bash
-docker compose --profile https up -d --build
+docker compose --profile images build app project-runner project-gateway project-agent-image
+docker compose --profile https up -d db project-runner project-gateway app proxy
 docker compose ps
 docker compose logs -f app
 docker compose logs -f proxy
@@ -89,27 +92,72 @@ https://games.example.com/play/my-game-randomslug
 
 Port 80 must remain reachable so Caddy can redirect HTTP and renew certificates. If certificate issuance fails, verify DNS first, then inspect `docker compose logs proxy`.
 
-## 5. Updating
+## 5. Upgrade to isolated full-stack projects
 
-After installing a new application version:
+Keep the existing repository directory, `.env`, PostgreSQL and Docker volumes. Wait for active coding jobs to finish and take a maintenance backup before upgrading. New PostgreSQL migration `006_isolated_projects.sql` stores deployment metadata and resets incompatible project Codex thread IDs; existing chat, source files and databases are retained.
 
-```bash
-docker compose build app
-docker compose up -d app
-docker compose logs --tail=100 app
+The public platform needs HTTPS. With `DOMAIN=studio.example.com` and `APP_URL=https://studio.example.com`, add DNS:
+
+```text
+*.projects.studio.example.com  A  <the same server IP>
 ```
 
-Database migrations are forward-only and run automatically at startup.
+Before onboarding a class, reserve enough Docker network subnets. Each project uses separate preview, published and coding networks, plus a temporary network during deployment. Merge a suitable `default-address-pools` entry into `/etc/docker/daemon.json`, preserving existing settings. For example, **only if this range does not overlap your VM/VNet/VPN or existing networks**:
+
+```json
+{
+  "default-address-pools": [{ "base": "10.240.0.0/12", "size": 24 }]
+}
+```
+
+Validate with `sudo dockerd --validate --config-file=/etc/docker/daemon.json`, then restart Docker during the maintenance window. This changes allocation for new networks; do not delete existing networks or volumes. See [Docker address pool configuration](https://docs.docker.com/engine/network/). Without enough available subnets, creating additional isolated projects will fail even when disk and memory are available.
+
+Configure the project base domain and generate missing internal secrets:
+
+```bash
+node scripts/configure-projects.mjs --domain projects.studio.example.com
+```
+
+If Node is not installed on the VM, run the same helper using the trusted Node image:
+
+```bash
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/workspace" -w /workspace \
+  node:24-bookworm-slim node scripts/configure-projects.mjs \
+  --domain projects.studio.example.com
+```
+
+The helper preserves platform/PostgreSQL/provider credentials. It writes `PROJECT_APP_DOMAIN`, `PROJECT_APP_SCHEME` and three independent secrets: runner control, gateway access, and preview ticket signing. Never publish those values or expose the runner's port. Runtime apps and coding containers do not receive them.
+
+Build all service images, including the image used for isolated Codex jobs, then start:
+
+```bash
+docker compose --profile images build app project-runner project-gateway project-agent-image
+docker compose --profile https up -d db project-runner project-gateway app proxy
+docker compose ps
+docker compose logs --tail=100 app project-runner project-gateway proxy
+```
+
+Migrations run automatically when the platform app starts. The runner creates non-root, resource-limited applications with separate source/data volumes and internal networks. Only the private trusted runner mounts `/var/run/docker.sock`; do not mount it in the platform, gateway or generated applications. Keep its state volume and `PROJECT_RESOURCE_PREFIX` stable.
+
+Caddy uses on-demand TLS with a gateway approval endpoint. Only deployed project hostnames are approved. For larger cohorts, configure a DNS-issued wildcard certificate instead of relying on a certificate for every preview/published hostname; see [Caddy on-demand TLS](https://caddyserver.com/docs/automatic-https#on-demand-tls).
+
+Verify with a new platform account:
+
+1. My project opens a blank app with frontend/backend source and an empty SQLite database.
+2. Chat builds both UI and backend; the source tab shows changes outside index.html.
+3. Preview opens on its own project hostname and requires an owner access link.
+4. Publishing starts an independent app. Use **Open published** to perform first-school setup as its creator.
+5. Another platform user's project has different code/runtime/data and cannot access this database.
+6. Preview data stays separate from production. Updating or unpublishing/re-publishing preserves production data.
+7. Games, comments, stars and platform administration still work.
+
+Existing HTTPS platform sessions must sign in again after the host-prefixed session-cookie upgrade. Existing shared-runtime projects should be opened and republished by their creators: compatible source is copied into their own project, and existing SQLite data up to 128 MB is imported without deleting the original files. A larger database requires an administrator-assisted import.
 
 ## Backups
 
-Back up all three data sets:
+Back up PostgreSQL (`postgres_data`), workspace/artifact files (`game_data`), game Codex state (`codex_state`), runner registry (`project_runner_state`), and **all project data/history volumes** selected by their `course.managed` labels. Project SQLite databases no longer live inside `game_data`.
 
-- PostgreSQL (`postgres_data`)
-- Private and published game files (`game_data`)
-- Codex session state (`codex_state`)
-
-The database and game data must be backed up from approximately the same point in time. Thread state is useful but recoverable: if it is lost, a future adapter can start a new Codex thread from the stored conversation and current `index.html`.
+For maintenance backups, stop `app`, `project-gateway` and `project-runner`, then stop all runtime containers for your `PROJECT_RESOURCE_PREFIX` before archiving volumes. Preserve SQLite database and WAL files together. Do not run volume pruning during upgrades. Restore state/volumes with the same resource prefix. See [Docker volume lifecycle](https://docs.docker.com/engine/storage/volumes/).
 
 ## Production hardening
 

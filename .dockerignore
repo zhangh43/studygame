@@ -4,3 +4,9 @@ node_modules
 .env
 data
 npm-debug.log*
+
+**/node_modules
+.env.*
+backups
+.aws
+.codex

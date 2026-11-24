@@ -46,6 +46,11 @@ services:
       WORKSPACE_ROOT: /app/data/workspaces
       PUBLISHED_ROOT: /app/data/published
       PROJECT_DATA_ROOT: /app/data/projects
+      PROJECT_RUNNER_URL: http://project-runner:8080
+      PROJECT_RUNNER_TOKEN: ${PROJECT_RUNNER_TOKEN:?Run scripts/configure-projects.mjs first}
+      PROJECT_PREVIEW_SECRET: ${PROJECT_PREVIEW_SECRET:?Set PROJECT_PREVIEW_SECRET}
+      PROJECT_APP_DOMAIN: ${PROJECT_APP_DOMAIN:?Set PROJECT_APP_DOMAIN}
+      PROJECT_APP_SCHEME: ${PROJECT_APP_SCHEME:-https}
     volumes:
       - game_data:/app/data
       - codex_state:/home/node/.codex
@@ -56,6 +61,67 @@ services:
       timeout: 5s
       retries: 10
       start_period: 30s
+
+  project-runner:
+    build:
+      context: .
+      dockerfile: services/project-runner/Dockerfile
+    image: course-project-runner:1
+    restart: unless-stopped
+    init: true
+    environment:
+      PROJECT_RUNNER_TOKEN: ${PROJECT_RUNNER_TOKEN:?Set PROJECT_RUNNER_TOKEN}
+      PROJECT_GATEWAY_TOKEN: ${PROJECT_GATEWAY_TOKEN:?Set PROJECT_GATEWAY_TOKEN}
+      PROJECT_RUNTIME_IMAGE: course-project-runner:1
+      PROJECT_AGENT_IMAGE: course-project-agent:1
+      PROJECT_RESOURCE_PREFIX: ${PROJECT_RESOURCE_PREFIX:-course}
+      PROJECT_MEMORY_MB: ${PROJECT_MEMORY_MB:-256}
+      PROJECT_BUILD_CONCURRENCY: ${PROJECT_BUILD_CONCURRENCY:-2}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      AZURE_OPENAI_API_KEY: ${AZURE_OPENAI_API_KEY:-}
+      CODEX_MODEL: ${CODEX_MODEL:-}
+      CODEX_REASONING_EFFORT: ${CODEX_REASONING_EFFORT:-low}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - project_runner_state:/state
+      - ${CODEX_CONFIG_PATH:-./docker/codex-config.toml}:/runner/codex-config.toml:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:8080/healthz').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # Build this image before starting the runner. There is no long-lived agent
+  # service: the runner creates a separate coding container for each project turn.
+  project-agent-image:
+    profiles: ["images"]
+    build:
+      context: .
+      dockerfile: services/project-runner/agent.Dockerfile
+    image: course-project-agent:1
+    entrypoint: ["node", "-e", "process.exit(0)"]
+
+  project-gateway:
+    build:
+      context: .
+      dockerfile: services/project-gateway/Dockerfile
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      PROJECT_RUNNER_URL: http://project-runner:8080
+      PROJECT_GATEWAY_TOKEN: ${PROJECT_GATEWAY_TOKEN:?Set PROJECT_GATEWAY_TOKEN}
+      PROJECT_PREVIEW_SECRET: ${PROJECT_PREVIEW_SECRET:?Set PROJECT_PREVIEW_SECRET}
+      PROJECT_APP_DOMAIN: ${PROJECT_APP_DOMAIN:?Set PROJECT_APP_DOMAIN}
+      PROJECT_APP_SCHEME: ${PROJECT_APP_SCHEME:-https}
+      APP_URL: ${APP_URL:-http://localhost:3000}
+    ports:
+      - "127.0.0.1:${PROJECT_GATEWAY_PORT:-3334}:8080"
+    depends_on:
+      project-runner:
+        condition: service_healthy
 
   proxy:
     image: caddy:2-alpine
@@ -79,5 +145,6 @@ volumes:
   postgres_data:
   game_data:
   codex_state:
+  project_runner_state:
   caddy_data:
   caddy_config:

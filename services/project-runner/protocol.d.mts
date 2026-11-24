@@ -1,0 +1,11 @@
+export type ProjectFiles = Record<string, string>;
+export const MAX_SOURCE_BYTES: number;
+export const MAX_FILES: number;
+export function safeFile(name: string): boolean;
+export function validateFiles(files: unknown): ProjectFiles;
+export function sourceHash(files: ProjectFiles): string;
+export function uuid(value: unknown): string;
+export function environment(value: unknown): 'preview' | 'published';
+export function signTicket(id: string, environment: string, secret: string, expiresAt?: number): string;
+export function verifyTicket(ticket: string, id: string, environment: string, secret: string): boolean;
+export function equalSecret(a: unknown, b: unknown): boolean;
