@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createSession, isTrustedMutation, verifyPassword } from "@/lib/auth";
 import { queryOne } from "@/lib/db";
+import { getSiteSettings } from "@/lib/site-settings";
+import { workspaceHome } from "@/lib/site-settings-types";
 
 export const runtime = "nodejs";
 
@@ -30,5 +32,5 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid email/user name or password." }, { status: 401 });
   }
   await createSession(account.userId, account.tenantId);
-  return NextResponse.json({ ok: true, redirectTo: account.isAdmin ? "/admin" : "/dashboard" });
+  return NextResponse.json({ ok: true, redirectTo: account.isAdmin ? "/admin" : workspaceHome((await getSiteSettings()).tabs) });
 }

@@ -78,6 +78,61 @@ test("admin HTTP flows and real PostgreSQL star aggregation", { skip: !base || !
       const game = await pool.query(`INSERT INTO games(tenant_id, creator_user_id, title, public_slug) SELECT tenant_id, user_id, 'Test', gen_random_uuid()::text FROM tenant_memberships WHERE user_id = $1 RETURNING id`, [user.id]);
       games.push(game.rows[0].id);
     }
+    // Persistent per-tab settings, access controls and project-only landing paths.
+    const tabPaths = { workshop: '/dashboard', leaderboards: '/leaderboards', discoverGames: '/discover' } as const;
+    const tabColumns = { workshop: 'workshop_enabled', leaderboards: 'leaderboards_enabled', discoverGames: 'discover_games_enabled' } as const;
+    const nav = async (cookie = regular) => {
+      const response = await request('/discover-projects', undefined, cookie);
+      assert.equal(response.status, 200);
+      const html = await response.text();
+      const main = html.match(/<nav\b[^>]*class="main-nav"[^>]*>([\s\S]*?)<\/nav>/)?.[1];
+      assert.ok(main, 'The page renders its main navigation');
+      return main;
+    };
+    const mutation = { action: 'navigation', tab: 'workshop', enabled: false };
+    assert.equal((await request('/api/admin', mutation, regular)).status, 403);
+    assert.equal((await request('/api/admin', mutation, admin, 'https://evil.example')).status, 403);
+    assert.equal((await request('/api/admin', { ...mutation, tab: 'projects' }, admin)).status, 400);
+    assert.equal((await request('/api/admin', { ...mutation, enabled: 'false' }, admin)).status, 400);
+    try {
+      for (const tab of Object.keys(tabPaths) as Array<keyof typeof tabPaths>) {
+        assert.equal((await request('/api/admin', { action: 'navigation', tab, enabled: false }, admin)).status, 200);
+        const settings = (await pool.query('SELECT * FROM site_settings WHERE id=true')).rows[0];
+        assert.equal(settings[tabColumns[tab]], false);
+        assert.equal(settings.signup_enabled, true);
+        const main = await nav();
+        assert.equal(main.includes(`href="${tabPaths[tab]}"`), false);
+        assert.ok(main.includes('href="/discover-projects"'));
+        assert.ok(main.includes('href="/projects"'));
+        const closed = await request(tabPaths[tab], undefined, regular);
+        assert.equal(closed.status, 307);
+        assert.equal(closed.headers.get('location'), tab === 'workshop' ? '/projects' : '/discover-projects');
+        // The other two switches retain their values; reopening restores access.
+        assert.equal((await request('/api/admin', { action: 'navigation', tab, enabled: true }, admin)).status, 200);
+        assert.equal((await request(tabPaths[tab], undefined, regular)).status, 200);
+      }
+      await Promise.all(Object.keys(tabPaths).map(tab => request('/api/admin', { action: 'navigation', tab, enabled: false }, admin)));
+      const main = await nav();
+      for (const path of Object.values(tabPaths)) assert.equal(main.includes(`href="${path}"`), false);
+      assert.equal((await request('/')).headers.get('location'), '/discover-projects');
+      assert.equal((await request('/', undefined, regular)).headers.get('location'), '/projects');
+      assert.equal((await request('/', undefined, admin)).headers.get('location'), '/admin');
+      assert.equal((await (await request('/api/auth/login', { identifier: names[0], password: 'initial123' })).json()).redirectTo, '/projects');
+      for (const path of ['/login', '/register']) assert.equal((await request(path, undefined, regular)).headers.get('location'), '/projects');
+      assert.equal((await request('/admin', undefined, admin)).status, 200);
+      assert.match(await (await request('/admin', undefined, `${admin}; locale=zh`)).text(), /当前为项目专注模式/);
+      assert.equal((await request('/projects', undefined, regular)).status, 200);
+      assert.equal((await request('/api/games?kind=project', undefined, regular)).status, 200);
+      assert.equal((await request('/api/games', { title: 'Blocked game' }, regular)).status, 403);
+      assert.equal((await request(`/games/${games[0]}`, undefined, regular)).headers.get('location'), '/projects');
+      assert.equal((await request(`/api/games/${games[0]}/chat`, { message: 'Do not generate' }, regular)).status, 403);
+      assert.equal((await pool.query('SELECT 1 FROM generation_jobs WHERE game_id=$1', [games[0]])).rowCount, 0);
+      const guest = await nav('');
+      assert.ok(guest.includes('href="/discover-projects"'));
+      for (const path of Object.values(tabPaths)) assert.equal(guest.includes(`href="${path}"`), false);
+    } finally {
+      await pool.query('UPDATE site_settings SET workshop_enabled=true,leaderboards_enabled=true,discover_games_enabled=true WHERE id=true');
+    }
     for (const [index, game] of games.entries()) {
       await pool.query("INSERT INTO game_stars(game_id, user_id) VALUES ($1, $2)", [game, users[0].id]);
       if (index === 0) await pool.query("INSERT INTO game_stars(game_id, user_id) VALUES ($1, $2)", [game, users[1].id]);

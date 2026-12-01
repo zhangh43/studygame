@@ -1,3 +1,4 @@
+import { requireTab } from "@/lib/site-settings";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/lib/auth";
@@ -19,6 +20,7 @@ type Game = {
 export default async function GamePage({ params }: { params: Promise<{ id: string }> }) {
   const [session, t] = await Promise.all([getSession(), getTranslations()]);
   if (!session) redirect("/login");
+  await requireTab("workshop");
   const { id } = await params;
   const game = await queryOne<Game>(
     `SELECT id, title, status, public_slug AS "publicSlug", draft_revision AS "draftRevision",

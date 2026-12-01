@@ -68,7 +68,7 @@ chmod 600 .env
 
 ## 4. Build and launch
 
-First configure project hosting using section 5 below, including wildcard DNS and the helper that generates the three internal secrets. This setup is required for a fresh installation as well as an upgrade.
+Choose HTTP/IP hosting in section 5 or HTTPS/domain hosting in section 6 and generate the three private service secrets first. The commands in this section use HTTPS/domain hosting; use section 5's launch commands for HTTP/IP hosting.
 
 ```bash
 docker compose --profile images build app project-runner project-gateway project-agent-image
@@ -92,25 +92,46 @@ https://games.example.com/play/my-game-randomslug
 
 Port 80 must remain reachable so Caddy can redirect HTTP and renew certificates. If certificate issuance fails, verify DNS first, then inspect `docker compose logs proxy`.
 
-## 5. Upgrade to isolated full-stack projects
+## 5. HTTP deployment using only a public IP
+
+No domain or certificate is required in port-routing mode. The platform remains at `http://PUBLIC_IP` on port 80. Each project receives stable, distinct preview/published ports through a trusted gateway. Project runtime containers publish no ports themselves. This mode uses the Linux Docker host network for the gateway; it does not require restarting Docker or the other applications on the VM.
+
+Keep the existing `.env`, Codex provider configuration and volumes. Set `APP_URL=http://PUBLIC_IP`, retain `APP_PORT=80`, then run:
+
+```bash
+node scripts/configure-projects.mjs --http --host PUBLIC_IP
+docker compose --profile images build app project-runner project-gateway project-agent-image
+docker compose up -d project-runner project-gateway app
+docker compose ps
+```
+
+The helper stores `COMPOSE_FILE=docker-compose.yml:docker-compose.http.yml`, so future normal Compose commands retain the HTTP overlay. If Node is unavailable, invoke the helper with the Node-image command shown below, using `--http --host PUBLIC_IP` instead of `--domain`.
+
+Allow inbound TCP `PROJECT_PORT_START`–`PROJECT_PORT_END` (default **20000–20199**) in both the Azure NSG and any host firewall. The gateway management port (3334) and runner control port (3335) bind only to loopback. Do not open either management port publicly. Do not enable the `https` profile in this mode.
+
+Check the host/VNet/VPN routing table before selecting `PROJECT_NETWORK_POOL`, for example `10.240.0.0/16` where unused. When configured, the runner allocates non-overlapping /28 project networks from this pool, avoiding Docker's small default network-allocation capacity without daemon configuration changes.
+
+Port reservations live in `project_runner_state/ports.json`. Preserve this registry and `PROJECT_RESOURCE_PREFIX` during updates/restores. Ports survive unpublishing and are never reassigned to other projects, including after deletion, to prevent browser-origin reuse. The default range allows 200 environment addresses (normally 100 projects); expand the end of the range and its firewall rule before it fills. Never shrink a range that contains existing reservations.
+
+The gateway encrypts/validates school cookies per project/environment, forwards only the matching cookies, blocks reserved platform cookie names, and rejects cross-origin writes. Same-IP ports do not provide native cookie isolation; HTTP also provides no transport encryption. Use server-set HttpOnly sessions and `/api/me` rather than `document.cookie` in generated applications.
+
+## 6. Upgrade to isolated full-stack projects with HTTPS/domain routing
 
 Keep the existing repository directory, `.env`, PostgreSQL and Docker volumes. Wait for active coding jobs to finish and take a maintenance backup before upgrading. New PostgreSQL migration `006_isolated_projects.sql` stores deployment metadata and resets incompatible project Codex thread IDs; existing chat, source files and databases are retained.
 
-The public platform needs HTTPS. With `DOMAIN=studio.example.com` and `APP_URL=https://studio.example.com`, add DNS:
+For domain-routing mode, use HTTPS. With `DOMAIN=studio.example.com` and `APP_URL=https://studio.example.com`, add DNS:
 
 ```text
 *.projects.studio.example.com  A  <the same server IP>
 ```
 
-Before onboarding a class, reserve enough Docker network subnets. Each project uses separate preview, published and coding networks, plus a temporary network during deployment. Merge a suitable `default-address-pools` entry into `/etc/docker/daemon.json`, preserving existing settings. For example, **only if this range does not overlap your VM/VNet/VPN or existing networks**:
+Before onboarding a class, reserve enough Docker network subnets. Each project uses separate preview, published and coding networks, plus a temporary network during deployment. Set an unused private pool in `.env`, **only after checking it does not overlap your VM/VNet/VPN or existing networks**:
 
-```json
-{
-  "default-address-pools": [{ "base": "10.240.0.0/12", "size": 24 }]
-}
+```dotenv
+PROJECT_NETWORK_POOL=10.240.0.0/16
 ```
 
-Validate with `sudo dockerd --validate --config-file=/etc/docker/daemon.json`, then restart Docker during the maintenance window. This changes allocation for new networks; do not delete existing networks or volumes. See [Docker address pool configuration](https://docs.docker.com/engine/network/). Without enough available subnets, creating additional isolated projects will fail even when disk and memory are available.
+The runner allocates /28 networks from this pool and skips existing Docker subnets. No Docker daemon restart is required. Without a configured pool, Docker's default address allocation is used and can exhaust available subnets before disk or memory fills. See [Docker networking](https://docs.docker.com/engine/network/).
 
 Configure the project base domain and generate missing internal secrets:
 
@@ -151,7 +172,7 @@ Verify with a new platform account:
 6. Preview data stays separate from production. Updating or unpublishing/re-publishing preserves production data.
 7. Games, comments, stars and platform administration still work.
 
-Existing HTTPS platform sessions must sign in again after the host-prefixed session-cookie upgrade. Existing shared-runtime projects should be opened and republished by their creators: compatible source is copied into their own project, and existing SQLite data up to 128 MB is imported without deleting the original files. A larger database requires an administrator-assisted import.
+After backup and startup, migrate existing publications with `docker compose exec -T app node scripts/migrate-published-projects.mjs`. This uses their committed published source, preserves unpublished drafts, and imports SQLite data up to 128 MB without deleting original files. Repeat after fixing any reported migration failure; existing runtimes/data are retained. A larger database requires an administrator-assisted import. Existing HTTPS platform sessions must sign in again after the host-prefixed session-cookie upgrade; school sessions need a new login through the gateway.
 
 ## Backups
 

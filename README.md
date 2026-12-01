@@ -218,9 +218,13 @@ A deployment is validated against a copy of its database first. The runner retai
 
 ### Deployment
 
+For **HTTP using only a public IP on Linux**, retain `APP_URL=http://PUBLIC_IP` and `APP_PORT=80`, then run `node scripts/configure-projects.mjs --http --host PUBLIC_IP`. It enables the HTTP Compose overlay automatically. Build the four images and start `project-runner`, `project-gateway` and `app` without the `https` profile. Allow inbound TCP 20000–20199 (or your configured range). Each project gets permanent preview/published ports; the gateway forwards only authenticated project-scoped cookie envelopes and rejects cross-origin writes. Preserve its port registry alongside runtime state. See the HTTP section in [DEPLOY_AZURE.md](./DEPLOY_AZURE.md) for network-pool, backup and capacity details. HTTP does not encrypt traffic; same-IP ports do not natively isolate cookies.
+
+For **HTTPS with domain routing**, follow the instructions below.
+
 See [DEPLOY_AZURE.md](./DEPLOY_AZURE.md). Use a project hostname below the platform hostname, for example platform `studio.example.com` and project base `projects.studio.example.com`. Add wildcard DNS for `*.projects.studio.example.com` pointing to the server. Caddy obtains individual certificates on demand only after the gateway approves an existing deployment. Larger installations should use a DNS-issued wildcard certificate to avoid per-host certificate issuance limits.
 
-Before onboarding a class, configure Docker's available address pools as described in that guide: each project needs separate preview, published and coding networks. Plan memory, storage and subnet capacity together.
+Before onboarding a class, configure an unused `PROJECT_NETWORK_POOL` as described in that guide: each project needs separate preview, published and coding networks. The runner allocates small private subnets without restarting Docker. Plan memory, storage and subnet capacity together.
 
 ```bash
 node scripts/configure-projects.mjs --domain projects.studio.example.com
@@ -234,7 +238,7 @@ The configuration helper preserves existing PostgreSQL, platform and model-provi
 
 Existing HTML, messages and original SQLite files are preserved. On first opening a legacy project, its frontend is converted into a full source package with an **editable copy** of its former SDK and school backend under `frontend/legacy-sdk.js` and `backend/legacy-*.mjs`. That code now runs inside the project's own container. Old SQLite databases up to 128 MB are imported by consistent SQLite backup into isolated volumes without replacing an existing database. The old files remain on disk. Larger databases require an administrator-assisted import before publishing.
 
-Existing published projects must be opened and republished by their creators after upgrading so the isolated runtime is created. Old platform school API endpoints were removed. Future school logic changes are made in the project's own backend source.
+After backing up and starting the updated platform, run `docker compose exec -T app node scripts/migrate-published-projects.mjs`. This deployment-only operation converts each committed publication into its own runtime and imports its school database, retaining unpublished drafts and original files. It is safe to retry; control-token authentication protects the internal migration endpoint. Owners can also open and republish projects individually. Old platform school API endpoints were removed. Future school logic changes are made in each project's own backend source.
 
 ### Persistence and backups
 

@@ -2,47 +2,29 @@
 
 import { ProjectSource } from "@/components/ProjectSource";
 import { ProjectFrame } from "@/components/ProjectFrame";
-import { FormEvent, useMemo, useRef, useState } from "react";
+import { FormEvent, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { GenerationClient } from "@/lib/generation-client";
+import type { StudioGame, StudioMessage } from "@/lib/generation-types";
 import { useI18n } from "@/components/I18nProvider";
 import { translateApiError, type MessageKey } from "@/lib/i18n";
 
-export type StudioMessage = {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  createdAt: string;
-};
+export type { StudioMessage } from "@/lib/generation-types";
+type Props = { kind?: "game" | "project"; game: StudioGame; initialMessages: StudioMessage[] };
 
-type Game = {
-  id: string;
-  title: string;
-  status: "draft" | "published";
-  publicSlug: string;
-  draftRevision: number;
-  publishedRevision: number | null;
-};
+export function GameStudio(props: Props) { return <Studio key={props.game.id} {...props} />; }
 
-type StreamEvent =
-  | { type: "activity"; message: string }
-  | { type: "files"; paths: string[] }
-  | { type: "assistant"; message: string }
-  | { type: "revision"; revision: number }
-  | { type: "error"; message: string }
-  | { type: "session" | "done" };
-
-export function GameStudio({ game: initialGame, initialMessages, kind = "game" }: { kind?: "game" | "project"; game: Game; initialMessages: StudioMessage[] }) {
+function Studio({ game: initialGame, initialMessages, kind = "game" }: Props) {
   const project = kind === "project";
   const { locale, t } = useI18n();
-  const [game, setGame] = useState(initialGame);
-  const [messages, setMessages] = useState(initialMessages);
+  const [client] = useState(() => new GenerationClient(initialGame, initialMessages));
+  const view = useSyncExternalStore(client.subscribe, client.getSnapshot, client.getSnapshot);
+  const { game, messages, busy } = view;
   const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState(false);
   const [showSource,setShowSource]=useState(false);
   const [publishing, setPublishing] = useState(false);
-  const [status, setStatus] = useState("");
-  const [error, setError] = useState("");
-  const iframeRef = useRef<HTMLIFrameElement>(null);
-  const previewUrl = useMemo(() => `/api/games/${game.id}/preview?revision=${game.draftRevision}`, [game.id, game.draftRevision]);
+  const [publicationError, setError] = useState("");
+  const previewUrl = useMemo(() => `/api/games/${game.id}/preview?revision=${game.draftRevision}&refresh=${view.previewVersion}`, [game.id, game.draftRevision, view.previewVersion]);
+  useEffect(() => client.start(), [client]);
 
   function localizeActivity(activity: string) {
     const keys: Record<string, MessageKey> = {
@@ -51,70 +33,26 @@ export function GameStudio({ game: initialGame, initialMessages, kind = "game" }
       "Waiting for an available coding slot": "studio.activity.waiting",
       "Codex is working": "studio.activity.working",
       "Repairing validation problems": "studio.activity.repairing",
+      "Starting generation": "studio.starting",
+      "Writing application files": "studio.writingFiles",
+      "Validating and starting preview": "studio.validatingPreview",
+      "Saving application changes": "studio.savingChanges",
     };
     return keys[activity] ? t(keys[activity]) : activity;
   }
-
-  function handleStreamEvent(event: StreamEvent, assistant: { value: string }) {
-    if (event.type === "activity") setStatus(localizeActivity(event.message));
-    if (event.type === "files") setStatus(t("studio.updatedFiles", { files: event.paths.join(", ") }));
-    if (event.type === "assistant") assistant.value = event.message;
-    if (event.type === "error") throw new Error(event.message);
-    if (event.type === "revision") {
-      setGame((current) => ({ ...current, draftRevision: event.revision }));
-      setStatus(t("studio.updated"));
-    }
-  }
+  const status = view.phase === "checking" ? t("studio.checkingJob") : view.progress ? localizeActivity(view.progress) : t("studio.working");
+  const notice = view.phase === "auth" ? t("studio.sessionRequired") : view.phase === "unconfirmed" ? t("studio.requestUnconfirmed") : view.phase === "reconnecting" ? t("studio.connectionRecovering") : view.background && busy ? t("studio.backgroundRunning") : "";
+  const generationError = view.failedJobId
+    ? t("studio.confirmedFailure", { reference: view.error?.match(/Reference: (.+)$/)?.[1] ?? view.failedJobId })
+    : view.error ? translateApiError(locale, view.error, t("studio.startError")) : "";
+  const error = publicationError || generationError;
 
   async function sendMessage(event: FormEvent) {
     event.preventDefault();
     const text = message.trim();
     if (!text || busy || publishing) return;
-    setMessage("");
-    setBusy(true);
-    setError("");
-    setStatus(t("studio.starting"));
-    const optimistic: StudioMessage = { id: `local-${Date.now()}`, role: "user", content: text, createdAt: new Date().toISOString() };
-    setMessages((current) => [...current, optimistic]);
-    const assistant = { value: t(project ? "project.success" : "studio.success") };
-
-    try {
-      const response = await fetch(`/api/games/${game.id}/chat`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text }),
-      });
-      if (!response.ok || !response.body) {
-        const body = await response.json().catch(() => ({}));
-        throw new Error(translateApiError(locale, body.error, t("studio.startError")));
-      }
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      while (true) {
-        const { value, done } = await reader.read();
-        buffer += decoder.decode(value, { stream: !done });
-        const chunks = buffer.split("\n\n");
-        buffer = chunks.pop() ?? "";
-        for (const chunk of chunks) {
-          const data = chunk.split("\n").find((line) => line.startsWith("data: "))?.slice(6);
-          if (data) handleStreamEvent(JSON.parse(data) as StreamEvent, assistant);
-        }
-        if (done) break;
-      }
-      setMessages((current) => [...current, {
-        id: `assistant-${Date.now()}`,
-        role: "assistant",
-        content: assistant.value,
-        createdAt: new Date().toISOString(),
-      }]);
-      setTimeout(() => { if (iframeRef.current) iframeRef.current.src = previewUrl.split("?")[0] + `?t=${Date.now()}`; }, 0);
-    } catch (caught) {
-      setError(caught instanceof Error ? translateApiError(locale, caught.message, t("studio.generationError")) : t("studio.generationError"));
-      setStatus("");
-    } finally {
-      setBusy(false);
-    }
+    setMessage("");setError("");
+    if (!await client.send(text)) setMessage(current => current || text);
   }
 
   async function changePublication(publish: boolean) {
@@ -125,7 +63,7 @@ export function GameStudio({ game: initialGame, initialMessages, kind = "game" }
       const response = await fetch(`/api/games/${game.id}/publish`, { method: publish ? "POST" : "DELETE" });
       const result = await response.json();
       if (!response.ok) throw new Error(translateApiError(locale, result.error, t("studio.publishError")));
-      setGame(current => ({ ...current, status: publish ? "published" : "draft", publishedRevision: publish ? current.draftRevision : current.publishedRevision }));
+      client.updatePublication(publish);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : t("studio.publishError"));
     } finally { setPublishing(false); }
@@ -140,6 +78,8 @@ export function GameStudio({ game: initialGame, initialMessages, kind = "game" }
           )}
           {messages.map((item) => <div className={`message ${item.role}`} key={item.id}><span>{item.role === "user" ? t("studio.you") : "Forge"}</span><p>{item.content}</p></div>)}
           {busy && <div className="activity"><i /><span>{status || t("studio.working")}</span></div>}
+          {notice && <div className="generation-notice" role="status"><p>{notice}</p><button className="secondary-button" type="button" onClick={client.retry}>{t("studio.retryStatus")}</button>{view.phase === "auth" && <a href="/login">{t("auth.signIn")}</a>}</div>}
+          {view.phase === "succeeded" && <p className="generation-complete" role="status">{t(project ? "project.updated" : "studio.updated")}</p>}
           {error && <p className="form-error" role="alert">{error}</p>}
         </div>
         <form className="composer" onSubmit={sendMessage}>
@@ -157,9 +97,10 @@ export function GameStudio({ game: initialGame, initialMessages, kind = "game" }
             <button className={game.status === "published" ? "secondary-button" : "primary-button"} disabled={busy || publishing} onClick={() => changePublication(game.status !== "published")}>{t(game.status === "published" ? "common.unpublish" : "common.publish")}</button>
           </div>
         </div>
+        {project && busy && <p className="preview-generation-note" role="status">{t("project.previewWhileGenerating")}</p>}
         <div className="browser-frame">
           <div className="browser-bar"><i /><i /><i /><span>/draft/{game.id.slice(0, 8)}</span></div>
-          {project&&showSource?<ProjectSource projectId={game.id}/>:project ? <ProjectFrame projectId={game.id} title={game.title} src={previewUrl} /> : <iframe ref={iframeRef} title={`${game.title} preview`} src={previewUrl} sandbox="allow-scripts" />}
+          {project&&showSource?<ProjectSource key={`${game.id}:${game.draftRevision}`} projectId={game.id}/>:project ? <ProjectFrame key={previewUrl} projectId={game.id} title={game.title} src={previewUrl} /> : <iframe key={previewUrl} title={`${game.title} preview`} src={previewUrl} sandbox="allow-scripts" />}
         </div>
       </section>
     </div>

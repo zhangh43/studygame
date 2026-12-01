@@ -1,3 +1,4 @@
+import { requireTab } from "@/lib/site-settings";
 import { db } from "@/lib/db";
 import { getSession } from "@/lib/auth";
 import { PublishedGameCard, type PublishedGameSummary } from "@/components/PublishedGameCard";
@@ -7,6 +8,7 @@ import { getTranslations } from "@/lib/i18n-server";
 export const dynamic = "force-dynamic";
 
 export default async function DiscoverPage() {
+  await requireTab("discoverGames");
   const [session, games, t] = await Promise.all([
     getSession(),
     db.query<PublishedGameSummary>(

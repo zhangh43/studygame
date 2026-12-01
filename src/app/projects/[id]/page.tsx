@@ -4,6 +4,7 @@ import { getSession } from "@/lib/auth";
 import { db, queryOne } from "@/lib/db";
 import { GameStudio, type StudioMessage } from "@/components/GameStudio";
 import { getTranslations } from "@/lib/i18n-server";
+import { getSiteSettings } from "@/lib/site-settings";
 
 export const dynamic = "force-dynamic";
 
@@ -17,7 +18,7 @@ type Game = {
 };
 
 export default async function ProjectPage({ params }: { params: Promise<{ id: string }> }) {
-  const [session, t] = await Promise.all([getSession(), getTranslations()]);
+  const [session, t, settings] = await Promise.all([getSession(), getTranslations(), getSiteSettings()]);
   if (!session) redirect("/login");
   const { id } = await params;
   const game = await queryOne<Game>(
@@ -36,7 +37,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
   return (
     <main className="studio-shell">
       <header className="studio-header">
-        <div className="studio-title"><Link href="/dashboard" aria-label={t("studio.back")}>←</Link><div><span>{t("project.studio")}</span><h1>{game.title}</h1></div></div>
+        <div className="studio-title"><Link href={settings.tabs.workshop ? "/dashboard" : "/discover-projects"} aria-label={t(settings.tabs.workshop ? "studio.back" : "nav.discoverProjects")}>←</Link><div><span>{t("project.studio")}</span><h1>{game.title}</h1></div></div>
         <div className="studio-state"><span className={`status ${game.status}`}>{t(game.status === "published" ? "common.published" : "common.draft")}</span></div>
       </header>
       <GameStudio kind="project" game={game} initialMessages={messages.rows} />

@@ -1,3 +1,4 @@
+import { requireTab } from "@/lib/site-settings";
 import { redirect } from "next/navigation";
 import { getSession } from "@/lib/auth";
 import { db } from "@/lib/db";
@@ -9,6 +10,7 @@ export const dynamic = "force-dynamic";
 export default async function DashboardPage() {
   const session = await getSession();
   if (!session) redirect("/login");
+  await requireTab("workshop");
   const result = await db.query<GameSummary>(
     `SELECT g.id, g.title, g.status, g.public_slug AS "publicSlug", g.draft_revision AS "draftRevision",
             g.published_revision AS "publishedRevision", g.updated_at::text AS "updatedAt",

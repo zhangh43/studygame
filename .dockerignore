@@ -2,6 +2,9 @@ node_modules
 .next
 .git
 .env
+.env*
+**/.env*
+docker/codex-config.toml
 data
 npm-debug.log*
 

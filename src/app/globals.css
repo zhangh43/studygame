@@ -257,3 +257,14 @@ button:disabled { cursor: wait; opacity: .6; }
 .project-source section { min-width:0; overflow:hidden; }
 .project-source section > div { padding:12px; border-bottom:1px solid #e9ece6; }
 .project-source pre { margin:0; padding:16px; height:calc(100% - 40px); overflow:auto; background:white; line-height:1.6; }
+.generation-notice { margin: 12px 0; padding: 12px 14px; border: 1px solid #d8e5dc; border-radius: 12px; background: #edf4ee; color: #273b33; font-size: 14px; }
+.generation-notice p { margin: 0 0 8px; }
+.generation-notice a { margin-left: 12px; }
+.generation-complete { color: #21664e; font-size: 14px; }
+.preview-generation-note { margin: 0; padding: 8px 16px; background: #edf4ee; color: #21664e; font-size: 14px; }
+
+.admin-setting-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem 0; border-bottom: 1px solid var(--border, #e9ece6); }
+.admin-setting-row > div { display: flex; align-items: center; gap: 1rem; }
+.admin-setting-row button { min-height: 44px; min-width: 88px; }
+.admin-setting-row span { color: var(--muted, #89928b); font-size: .9rem; }
+.admin-focus-mode { padding: 1rem; border-radius: 12px; background: #eaf1eb; color: #184d3c; }

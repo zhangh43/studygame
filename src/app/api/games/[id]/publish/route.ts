@@ -20,7 +20,7 @@ export async function POST(request:Request,context:{params:Promise<{id:string}>}
       if((await client.query("SELECT id FROM generation_jobs WHERE game_id=$1 AND status='running'",[id])).rowCount)return {status:409,body:{error:"Wait for the current generation to finish before publishing."}};
       let artifact;
       if(game.kind==='project') {
-        projectOrigin(id,"published");
+        await projectOrigin(id,"published");
         await ensureProjectWorkspace(session.tenantId,id);
         const files=await readProjectFiles(session.tenantId,id);
         await prepareProjectDeployment(session.tenantId,id,"published",game.revision,files);prepared=true;

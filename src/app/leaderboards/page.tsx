@@ -1,3 +1,4 @@
+import { requireTab } from "@/lib/site-settings";
 import Link from "next/link";
 import { getSession } from "@/lib/auth";
 import { db } from "@/lib/db";
@@ -10,6 +11,7 @@ export const dynamic = "force-dynamic";
 type CreatorRank = { id: string; name: string; starCount: number; gameCount: number };
 
 export default async function LeaderboardsPage() {
+  await requireTab("leaderboards");
   const [session, games, creators, t] = await Promise.all([
     getSession(),
     db.query<PublishedGameSummary>(

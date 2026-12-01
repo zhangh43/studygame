@@ -15,6 +15,10 @@ const server=http.createServer(async(request,response)=>{try{
   return json(response,200,{value:db().prepare('SELECT value FROM state WHERE id=1').get()?.value??null,projectId:process.env.PROJECT_ID});
  }
  if(url.pathname==='/api/owner')return json(response,200,{owner:request.headers['x-project-owner']==='1',authorization:request.headers.authorization??null});
+ if(url.pathname==='/api/cookies'){
+  if(request.method==='POST')response.setHeader('Set-Cookie',['school_session=school-session-secret; Path=/; HttpOnly','game_studio_session=forged-platform; Path=/','project_access=forged-owner; Path=/']);
+  return json(response,200,{cookie:request.headers.cookie??''});
+ }
  if(url.pathname==='/api/capabilities'){
   let canWriteSource=false;try{await writeFile('/app/frontend/forbidden.txt','x');canWriteSource=true;await unlink('/app/frontend/forbidden.txt');}catch{}
   return json(response,200,{platformSecrets:['DATABASE_URL','SESSION_SECRET','PROJECT_RUNNER_TOKEN','PROJECT_GATEWAY_TOKEN','PROJECT_PREVIEW_SECRET','OPENAI_API_KEY','AZURE_OPENAI_API_KEY'].some(key=>Boolean(process.env[key])),dockerSocket:await access('/var/run/docker.sock').then(()=>true).catch(()=>false),canWriteSource,dataFiles:await readdir('/data')});

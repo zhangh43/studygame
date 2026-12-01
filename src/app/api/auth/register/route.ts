@@ -1,3 +1,5 @@
+import { getSiteSettings } from "@/lib/site-settings";
+import { workspaceHome } from "@/lib/site-settings-types";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createSession, hashPassword, isTrustedMutation } from "@/lib/auth";
@@ -41,7 +43,7 @@ export async function POST(request: Request) {
     });
     if (!account) return NextResponse.json({ error: "New user signup is currently disabled." }, { status: 403 });
     await createSession(account.userId, account.tenantId);
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, redirectTo: workspaceHome((await getSiteSettings()).tabs) });
   } catch (error) {
     if ((error as { code?: string }).code === "23505") {
       return NextResponse.json({ error: "An account with that email/user name already exists." }, { status: 409 });

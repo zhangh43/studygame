@@ -5,6 +5,7 @@ import path from 'node:path';
 import { restrictedHostConfig, dockerOutput } from './docker.mjs';
 import { uuid, environment, validateFiles, sourceHash } from './protocol.mjs';
 import { packTar, unpackSourceTar } from './tar.mjs';
+import { availableSubnet } from './network-pool.mjs';
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 export class ProjectLifecycle {
@@ -74,14 +75,24 @@ export class ProjectLifecycle {
     const names = this.names(id, env);
     let network;
     try { network = await this.docker.request('GET', `/networks/${names.network}`); }
-    catch (error) { if (error.dockerStatus !== 404) throw error; network = await this.docker.request('POST', '/networks/create', { Name: names.network, Internal: true, CheckDuplicate: true, Labels: this.labels(id, env, 'network') }); }
+    catch (error) { if (error.dockerStatus !== 404) throw error; network = await this.createNetwork(names.network,true,this.labels(id,env,'network')); }
     if (network.Labels && network.Labels['course.managed'] !== this.prefix) throw new Error('Foreign network');
     if (this.self) await this.docker.request('POST', `/networks/${network.Id}/connect`, { Container: this.self }).catch(error => { if (!/already exists|already connected/.test(error.message)) throw error; });
     return names.network;
   }
+  async createNetwork(name,internal,labels) {
+    return this.locked('network-pool',async()=>{
+      for(let attempt=0;attempt<8;attempt++) {
+        const pool=process.env.PROJECT_NETWORK_POOL;
+        const IPAM=pool?{Config:[{Subnet:availableSubnet(pool,await this.docker.request('GET','/networks'))}]}:undefined;
+        try{return await this.docker.request('POST','/networks/create',{Name:name,Internal:internal,CheckDuplicate:true,Labels:labels,...(IPAM?{IPAM}:{})});}
+        catch(error){if(!pool||!/overlap/i.test(error.message)||attempt===7)throw error;}
+      }
+    });
+  }
   async helper(id, env, mode, mounts, archive, extra = {}) {
     const created = await this.docker.request('POST', '/containers/create', {
-      Image: this.image, User: mode === 'check' ? '1000:1000' : '0:0', WorkingDir: '/app', Cmd: ['node', '/runner/check.mjs', mode], Labels: this.labels(id, env, 'build'), Env: Object.entries(extra).map(([key, value]) => `${key}=${value}`),
+      Image: this.image, User: mode === 'check' ? '1000:1000' : '0:0', WorkingDir: '/app', Cmd: ['node', '/runner/check.mjs', mode], Labels: this.labels(id, env, 'build'), Env: Object.entries({...(mode==='check'?{NODE_ENV:'test',DATA_DIR:'/data',DATABASE_PATH:'/data/app.sqlite'}:{}),...extra}).map(([key, value]) => `${key}=${value}`),
       HostConfig: { ...restrictedHostConfig({ mounts }), ...(mode !== 'check' ? { CapAdd: ['CHOWN','FOWNER','DAC_OVERRIDE'] } : {}), Tmpfs: { '/tmp': 'rw,noexec,nosuid,size=32m,mode=1777', ...(!mounts.some(mount => mount.Target === '/data') ? { '/data': 'rw,nosuid,size=32m,mode=1777' } : {}) } },
     });
     try {
@@ -162,7 +173,7 @@ export class ProjectLifecycle {
       try {
         await this.clone(id, env, data, staging);
         trialNetwork = `${names.root}-trial-${randomUUID()}`;
-        const trialNet = await this.docker.request('POST', '/networks/create', { Name: trialNetwork, Internal: true, Labels: this.labels(id,env,'trial-network') });
+        const trialNet = await this.createNetwork(trialNetwork,true,this.labels(id,env,'trial-network'));
         if(this.self)await this.docker.request('POST', `/networks/${trialNet.Id}/connect`, { Container:this.self });
         trial = await this.spawnRuntime(id, env, source.name, staging, trialNetwork, 'trial');
         await this.docker.request('POST', `/containers/${trial.Id}/start`); await this.health(trial.Id, trialNetwork);
@@ -273,26 +284,31 @@ export class ProjectLifecycle {
   }
 }
 
-ProjectLifecycle.prototype.generate = async function(id, request, emit) {
+ProjectLifecycle.prototype.generate = async function(id, request, emit, signal) {
   id = uuid(id);
   return this.locked(`${id}:agent`, async () => {
+    signal?.throwIfAborted();
     validateFiles(request.files);
     if (typeof request.prompt !== 'string' || request.prompt.length > 60000 || request.sessionId && !/^[a-zA-Z0-9_-]{1,100}$/.test(request.sessionId)) throw new Error('Invalid coding request');
     const source = `${this.prefix}-${id}-agent-${randomUUID()}`, home = `${this.prefix}-${id}-codex`;
     const labels = this.labels(id, 'preview', 'agent');
     await this.volume(source, labels); await this.volume(home, labels);
-    let container, logs, config = '';
+    let container, logs, config = '', cancellation;
+    const cancel=()=>{if(container)cancellation=this.docker.remove(container.Id).catch(()=>{});};
+    signal?.addEventListener('abort',cancel,{once:true});
     try {
       config = await readFile('/runner/codex-config.toml', 'utf8').catch(() => '');
       await this.helper(id, 'preview', 'prepare-agent', [this.mount(source, '/app'), this.mount(home, '/home/node/.codex')], packTar({ ...request.files, 'AGENTS.md': request.policy, '.agent-request.json': JSON.stringify({ prompt: request.prompt, sessionId: request.sessionId }) }), { CODEX_CONFIG_BASE64: Buffer.from(config).toString('base64') });
+      signal?.throwIfAborted();
       const networkName = `${this.prefix}-${id}-agent-network`;
-      try { await this.docker.request('GET', `/networks/${networkName}`); } catch (error) { if (error.dockerStatus !== 404) throw error; await this.docker.request('POST', '/networks/create', { Name: networkName, Internal: false, Labels: labels }); }
-      const env = ['HOME=/home/node', 'USER=node'];
+      try { await this.docker.request('GET', `/networks/${networkName}`); } catch (error) { if (error.dockerStatus !== 404) throw error; await this.createNetwork(networkName,false,labels); }
+      const env = ['HOME=/home/node', 'USER=node', 'DATA_DIR=/tmp/project-data', 'DATABASE_PATH=/tmp/project-data/app.sqlite'];
       for (const key of ['OPENAI_API_KEY','AZURE_OPENAI_API_KEY','CODEX_MODEL','CODEX_REASONING_EFFORT']) if (process.env[key]) env.push(`${key}=${process.env[key]}`);
       container = await this.docker.request('POST', '/containers/create', {
         Image: this.agentImage, User: '1000:1000', WorkingDir: '/workspace', Cmd: ['node', '/runner/agent.mjs'], Env: env, Labels: labels,
         HostConfig: restrictedHostConfig({ memory: 1024 * 1024 * 1024, network: networkName, mounts: [this.mount(source, '/workspace'), this.mount(home, '/home/node/.codex')] }),
       });
+      signal?.throwIfAborted();
       await this.docker.request('POST', `/containers/${container.Id}/start`);
       logs = this.docker.logs(container.Id, event => {
         if (['session','assistant','activity','files','error'].includes(event.type)) {
@@ -300,14 +316,19 @@ ProjectLifecycle.prototype.generate = async function(id, request, emit) {
           emit(event);
         }
       });
+      logs.done.catch(()=>{});
       const waited = await this.docker.request('POST', `/containers/${container.Id}/wait?condition=not-running`, undefined, { timeout: Number(process.env.PROJECT_GENERATION_TIMEOUT_MS ?? 900000) });
       await logs.done;
+      signal?.throwIfAborted();
       if (waited.StatusCode !== 0) throw new Error('The project coding container failed');
       const archive = await this.docker.request('GET', `/containers/${container.Id}/archive?path=/workspace`, undefined, { raw: true });
       const files = validateFiles(unpackSourceTar(archive));
+      signal?.throwIfAborted();
       for (const secret of [process.env.OPENAI_API_KEY,process.env.AZURE_OPENAI_API_KEY].filter(value => value?.length >= 8)) if (Object.values(files).some(value => value.includes(secret))) throw new Error('Generated source contains a protected credential');
       emit({ type: 'source', files }); emit({ type: 'done' });
     } finally {
+      signal?.removeEventListener('abort',cancel);
+      await cancellation;
       logs?.cancel(); if (container) await this.docker.remove(container.Id);
       await this.docker.request('DELETE', `/volumes/${source}`).catch(() => {});
     }

@@ -1,0 +1,30 @@
+# Linux production overlay: the trusted gateway binds a controlled port range.
+# Generated runtimes have no published ports. No Docker daemon restart needed.
+services:
+  app:
+    environment:
+      PROJECT_ROUTING_MODE: ports
+      PROJECT_PUBLIC_HOST: ${PROJECT_PUBLIC_HOST:?Set PROJECT_PUBLIC_HOST to the public IP}
+      PROJECT_APP_SCHEME: http
+  project-runner:
+    ports:
+      - "127.0.0.1:${PROJECT_RUNNER_PORT:-3335}:8080"
+    environment:
+      PROJECT_PORT_START: ${PROJECT_PORT_START:-20000}
+      PROJECT_PORT_END: ${PROJECT_PORT_END:-20199}
+  project-gateway:
+    network_mode: host
+    ports: !reset []
+    environment:
+      PORT: ${PROJECT_GATEWAY_PORT:-3334}
+      PROJECT_ROUTING_MODE: ports
+      PROJECT_PUBLIC_HOST: ${PROJECT_PUBLIC_HOST:?Set PROJECT_PUBLIC_HOST}
+      PROJECT_PORT_START: ${PROJECT_PORT_START:-20000}
+      PROJECT_PORT_END: ${PROJECT_PORT_END:-20199}
+      PROJECT_APP_SCHEME: http
+      PROJECT_RUNNER_URL: http://127.0.0.1:${PROJECT_RUNNER_PORT:-3335}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||3334)+'/healthz').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5

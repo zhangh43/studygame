@@ -47,6 +47,9 @@ export async function POST(request: Request) {
       if (!result.rowCount) return NextResponse.json({ error: "Lesson or group not found in this course." }, { status: 404 });
     } else if (data.action === "signup") {
       await db.query("UPDATE site_settings SET signup_enabled = $1 WHERE id = true", [data.enabled]);
+    } else if (data.action === "navigation") {
+      const columns = { workshop: 'workshop_enabled', leaderboards: 'leaderboards_enabled', discoverGames: 'discover_games_enabled' } as const;
+      await db.query(`UPDATE site_settings SET ${columns[data.tab]} = $1 WHERE id = true`, [data.enabled]);
     } else if (data.action === "evaluation") {
       const result = await db.query(`INSERT INTO group_evaluations(course_number, group_number, completed, presented, notes)
         SELECT $1, $2, $3, $4, $5 WHERE EXISTS (SELECT 1 FROM users WHERE course_number = $1 AND group_number = $2 AND NOT is_admin)

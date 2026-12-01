@@ -4,6 +4,8 @@ import { FormEvent, useState } from "react";
 import type { AdminUser } from "@/lib/admin";
 import { useI18n } from "@/components/I18nProvider";
 import { useAdminFeedback } from "@/components/useAdminFeedback";
+import { useRouter } from "next/navigation";
+import { configurableTabs, type ConfigurableTab, type TabSettings } from "@/lib/site-settings-types";
 
 async function save(body: unknown) {
   const response = await fetch("/api/admin", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -56,18 +58,34 @@ function UserRow({ user, onSaved, onDeleted }: { user: AdminUser; onSaved: (user
     </form></td>
   </tr>;
 }
-export function AdminPortal({ initialUsers, initialSignupEnabled }: { initialUsers: AdminUser[]; initialSignupEnabled: boolean }) {
+export function AdminPortal({ initialUsers, initialSignupEnabled, initialTabs }: { initialUsers: AdminUser[]; initialSignupEnabled: boolean; initialTabs: TabSettings }) {
   const { t } = useI18n();
+  const router = useRouter();
   const [users, setUsers] = useState(initialUsers);
   const [signup, setSignup] = useState(initialSignupEnabled);
   const [busy, setBusy] = useState(false);
+  const [tabs, setTabs] = useState(initialTabs);
+  const [savingTab, setSavingTab] = useState<ConfigurableTab | null>(null);
+  const { feedback: tabFeedback, setFeedback: setTabFeedback } = useAdminFeedback();
+  const tabLabels = { workshop: 'nav.workshop', leaderboards: 'nav.leaderboards', discoverGames: 'nav.discover' } as const;
   const { feedback, setFeedback } = useAdminFeedback();
   const [passwordBusy, setPasswordBusy] = useState(false);
   const { feedback: passwordFeedback, setFeedback: setPasswordFeedback } = useAdminFeedback();
   async function toggleSignup() {
     setBusy(true); setFeedback(null);
-    try { await save({ action: "signup", enabled: !signup }); setSignup(!signup); setFeedback({ key: "admin.signupSaved" }); }
+    try { await save({ action: "signup", enabled: !signup }); setSignup(!signup); setFeedback({ key: "admin.signupSaved" }); router.refresh(); }
     catch (error) { setFeedback({ error }); } finally { setBusy(false); }
+  }
+  async function toggleTab(tab: ConfigurableTab) {
+    const enabled = !tabs[tab];
+    setSavingTab(tab); setTabFeedback(null);
+    try {
+      await save({ action: 'navigation', tab, enabled });
+      setTabs(current => ({ ...current, [tab]: enabled }));
+      setTabFeedback({ key: 'admin.navigationSaved' });
+      router.refresh();
+    } catch (error) { setTabFeedback({ error }); }
+    finally { setSavingTab(null); }
   }
   async function changePassword(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const values = new FormData(form);
@@ -78,6 +96,19 @@ export function AdminPortal({ initialUsers, initialSignupEnabled }: { initialUse
   }
   return <div className="admin-sections">
     <section className="admin-panel"><h2>{t("admin.signupTitle")}</h2><p>{t(signup ? "admin.signupEnabled" : "admin.signupDisabled")}</p><button className="secondary-button" disabled={busy} onClick={toggleSignup}>{t(busy ? "admin.saving" : signup ? "admin.disableSignup" : "admin.enableSignup")}</button><p role="status">{feedback}</p></section>
+    <section className="admin-panel">
+      <h2>{t('admin.navigationTitle')}</h2><p className="muted">{t('admin.navigationHint')}</p>
+      {configurableTabs.map(tab => <div className="admin-setting-row" key={tab}>
+        <strong>{t(tabLabels[tab])}</strong>
+        <div><span>{t(tabs[tab] ? 'admin.tabEnabled' : 'admin.tabDisabled')}</span>
+          <button type="button" className="secondary-button" role="switch" aria-checked={tabs[tab]} aria-label={t(tabLabels[tab])} disabled={savingTab !== null} onClick={() => toggleTab(tab)}>
+            {t(savingTab === tab ? 'admin.saving' : tabs[tab] ? 'admin.disableTab' : 'admin.enableTab')}
+          </button>
+        </div>
+      </div>)}
+      {!Object.values(tabs).some(Boolean) && <p className="admin-focus-mode" role="status">{t('admin.projectFocusActive')}</p>}
+      <p role="status">{tabFeedback}</p>
+    </section>
     <section className="admin-panel"><h2>{t("admin.registeredUsers", { count: users.length })}</h2><p className="muted">{t("admin.assignmentsHint")}</p><div className="admin-table-scroll"><table className="admin-table admin-users-table"><thead><tr><th>{t("auth.displayName")}</th><th>{t("auth.identifier")}</th><th>{t("admin.joinDate")}</th><th>{t("admin.courseNumber")}</th><th>{t("admin.groupNumber")}</th><th>{t("auth.newPassword")}</th><th>{t("admin.action")}</th></tr></thead><tbody>{users.map(user => <UserRow key={user.id} user={user} onDeleted={id => setUsers(current => current.filter(item => item.id !== id))} onSaved={updated => { setUsers(current => current.map(item => item.id === updated.id ? updated : item)); }} />)}</tbody></table></div></section>
     <section className="admin-panel"><h2>{t("admin.changeAdminPassword")}</h2><form className="stack-form admin-password-form" onSubmit={changePassword}><label>{t("admin.currentPassword")}<input type="password" name="currentPassword" autoComplete="current-password" maxLength={200} required /></label><label>{t("auth.newPassword")}<input type="password" name="password" autoComplete="new-password" minLength={6} maxLength={200} required /></label><label>{t("admin.confirmPassword")}<input type="password" name="confirmPassword" autoComplete="new-password" minLength={6} maxLength={200} required /></label><button className="primary-button" disabled={passwordBusy}>{t(passwordBusy ? "admin.saving" : "admin.changePassword")}</button><p role="status">{passwordFeedback}</p></form></section>
   </div>;

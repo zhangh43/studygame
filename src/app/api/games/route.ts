@@ -3,6 +3,7 @@ import { z } from "zod";
 import { getSession, isTrustedMutation } from "@/lib/auth";
 import { db, transaction } from "@/lib/db";
 import { createPublicSlug, ensureWorkspace } from "@/lib/game-files";
+import { closedWorkshopResponse } from "@/lib/site-settings";
 
 export const runtime = "nodejs";
 
@@ -12,6 +13,7 @@ export async function GET(request: Request) {
   const session = await getSession();
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const kind = new URL(request.url).searchParams.get("kind") === "project" ? "project" : "game";
+  const closed = await closedWorkshopResponse(kind); if (closed) return closed;
   const result = await db.query(
     `SELECT g.id, g.title, g.status, g.public_slug AS "publicSlug", g.draft_revision AS "draftRevision",
             g.published_revision AS "publishedRevision", g.updated_at::text AS "updatedAt",
@@ -29,6 +31,7 @@ export async function POST(request: Request) {
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const parsed = createSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "Game title is required." }, { status: 400 });
+  const closed = await closedWorkshopResponse(parsed.data.kind); if (closed) return closed;
 
   try {
     const result = await transaction(async client => {
