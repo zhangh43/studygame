@@ -4,6 +4,7 @@ import { Docker } from './docker.mjs';
 import { ProjectLifecycle } from './lifecycle.mjs';
 import { equalSecret, readBody, json, uuid, environment } from './protocol.mjs';
 import { PortRegistry } from './ports.mjs';
+import { WorkQueue } from './work-queue.mjs';
 
 export async function createRunner(options = {}) {
   const control = options.controlToken ?? process.env.PROJECT_RUNNER_TOKEN;
@@ -11,20 +12,8 @@ export async function createRunner(options = {}) {
   if (!control || control.length < 24 || !proxy || proxy.length < 24 || control === proxy) throw new Error('Configure distinct PROJECT_RUNNER_TOKEN and PROJECT_GATEWAY_TOKEN (24+ characters)');
   const lifecycle = options.lifecycle ?? new ProjectLifecycle(new Docker()); await lifecycle.load();
   const ports = new PortRegistry(lifecycle.stateDir, lifecycle.prefix); await ports.load();
-  let activeBuilds = 0; const waiters = [];
-  const limit = Number(options.buildConcurrency ?? process.env.PROJECT_BUILD_CONCURRENCY ?? 2);
-  if (!Number.isInteger(limit) || limit < 1 || limit > 16) throw new Error('PROJECT_BUILD_CONCURRENCY must be 1–16');
-  const release = () => { const next = waiters.shift(); if (next) { next.cleanup(); next.resolve(release); } else activeBuilds--; };
-  const acquire = async (signal) => {
-    signal?.throwIfAborted();
-    if (activeBuilds < limit) { activeBuilds++; return release; }
-    if (waiters.length >= 32) throw Object.assign(new Error('Project build queue is full; retry later'), { status: 429 });
-    return new Promise((resolve,reject) => {
-      const cancel=()=>{const index=waiters.indexOf(entry);if(index>=0)waiters.splice(index,1);reject(signal.reason);};
-      const entry={resolve,cleanup:()=>signal?.removeEventListener('abort',cancel)};
-      waiters.push(entry);signal?.addEventListener('abort',cancel,{once:true});
-    });
-  };
+  const generations=new WorkQueue(Number(options.generationConcurrency??process.env.PROJECT_GENERATION_CONCURRENCY??2),'Generation');
+  const builds=new WorkQueue(Number(options.buildConcurrency??process.env.PROJECT_BUILD_CONCURRENCY??2),'Build');
   const server = http.createServer(async (request, response) => {
     let streaming = false;
     try {
@@ -67,6 +56,7 @@ export async function createRunner(options = {}) {
         return json(response, result?.enabled ? 200 : 404, result ?? { error: 'Unknown project' });
       }
       if (!equalSecret(token, control)) return json(response, 401, { error: 'Unauthorized' });
+      if(url.pathname==='/v1/queues'&&request.method==='GET')return json(response,200,{generation:generations.snapshot(),build:builds.snapshot()});
       const routeAllocation=url.pathname.match(/^\/v1\/route\/([a-f0-9-]+)\/(preview|published)$/);
       if(routeAllocation && request.method==='GET')return json(response,200,await ports.allocate(uuid(routeAllocation[1]),environment(routeAllocation[2])));
       const match = url.pathname.match(/^\/v1\/(deploy|activate|finalize|abort|stop|status|import|generate)\/([a-f0-9-]+)(?:\/(preview|published))?$/);
@@ -93,19 +83,33 @@ export async function createRunner(options = {}) {
         const heartbeat=setInterval(()=>emit({type:'heartbeat'}),options.heartbeatIntervalMs??15000);
         let releaseSlot;
         try {
-          releaseSlot=await acquire(abort.signal);
+          releaseSlot=await generations.acquire(abort.signal,{projectId:id,action});
+          emit({type:'activity',message:'Codex is working'});
           await lifecycle.generate(id,body,emit,abort.signal);
           response.end();return;
         } finally {
           clearInterval(heartbeat);response.removeListener('close',disconnected);releaseSlot?.();
         }
       }
-      const release = await acquire();
+      const abort=new AbortController();
+      const disconnected=()=>{if(!response.writableEnded)abort.abort(new Error('Deployment controller disconnected'));};
+      response.on('close',disconnected);
+      let release;
       try {
-        if (action === 'deploy' && env) return json(response, 200, await lifecycle.deploy(id, env, body.revision, body.files));
-      } finally { release(); }
+        const metadata={projectId:id,action,environment:env};
+        if(body.waitForSlot===false){
+          release=builds.tryAcquire(metadata);
+          if(!release)return json(response,429,{error:'Build slots are busy. Preview will retry automatically.',code:'BUILD_BUSY'});
+        }else release=await builds.acquire(abort.signal,metadata);
+        if (action === 'deploy' && env) {
+          const result=await lifecycle.deploy(id, env, body.revision, body.files,abort.signal);
+          if(abort.signal.aborted){await lifecycle.abortPrepared(id,env,result.hash,result.revision);abort.signal.throwIfAborted();}
+          return json(response,200,result);
+        }
+      } finally { release?.();response.removeListener('close',disconnected); }
       return json(response, 400, { error: 'Invalid operation' });
     } catch (error) {
+      if(response.destroyed)return;
       const message = String(error.message ?? 'Project operation failed').slice(-6000);
       if (streaming) { if (!response.destroyed) response.end(JSON.stringify({ type: 'error', message }) + '\n'); }
       else if (!response.headersSent) json(response, error.status ?? 422, { error: message });

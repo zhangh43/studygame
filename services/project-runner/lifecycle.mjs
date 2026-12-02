@@ -154,11 +154,12 @@ export class ProjectLifecycle {
     await this.volume(to, this.labels(id, env, 'snapshot'));
     await this.helper(id, env, restore ? 'restore-data' : 'clone-data', [this.mount(from, '/source-data'), this.mount(to, '/data')]);
   }
-  async deploy(id, env, revision, files) {
+  async deploy(id, env, revision, files, signal) {
     id = uuid(id); env = environment(env);
     if (!Number.isSafeInteger(revision) || revision < 0) throw new Error('Invalid revision');
     const names = this.names(id, env);
     return this.locked(names.key, async () => {
+      signal?.throwIfAborted();
       let old = this.states[names.key];
       const hash = sourceHash(validateFiles(files));
       if (old?.pending && old.hash === hash) return this.describe(id, env);
@@ -167,6 +168,7 @@ export class ProjectLifecycle {
         try { await this.ensureState(id, env); return this.describe(id, env); } catch {}
       }
       const source = await this.sourceVolume(id, env, files);
+      signal?.throwIfAborted();
       const data = await this.initData(id, env), network = await this.network(id, env);
       const staging = `${names.root}-trial-${randomUUID()}`, rollback = `${names.root}-rollback-${randomUUID()}`;
       let trial, candidate, trialNetwork, stopped = false, backedUp = false, prepared = false;
@@ -178,6 +180,7 @@ export class ProjectLifecycle {
         trial = await this.spawnRuntime(id, env, source.name, staging, trialNetwork, 'trial');
         await this.docker.request('POST', `/containers/${trial.Id}/start`); await this.health(trial.Id, trialNetwork);
         await this.docker.remove(trial.Id); trial = undefined;
+        signal?.throwIfAborted();
         if (old?.containerId) {
           this.states[names.key] = { ...old,enabled:false,transition:{previous:old,backupVolume:null} }; await this.persist();
           await this.docker.request('POST', `/containers/${old.containerId}/stop?t=10`).catch(error => { if (![304,404].includes(error.dockerStatus)) throw error; });
@@ -187,6 +190,7 @@ export class ProjectLifecycle {
         if(old?.containerId){this.states[names.key].transition.backupVolume=rollback;await this.persist();}
         candidate = await this.spawnRuntime(id, env, source.name, data, network);
         await this.docker.request('POST', `/containers/${candidate.Id}/start`); await this.health(candidate.Id, network);
+        signal?.throwIfAborted();
         this.states[names.key] = { projectId: id, environment: env, revision, hash, containerId: candidate.Id, sourceVolume: source.name, dataVolume: data, network, enabled: false, pending: { previous: old ?? null, rollbackVolume: rollback }, updatedAt: new Date().toISOString() };
         await this.persist();
         prepared = true;
@@ -202,6 +206,12 @@ export class ProjectLifecycle {
         if(trialNetwork){if(this.self)await this.docker.request('POST',`/networks/${trialNetwork}/disconnect`,{Container:this.self,Force:true}).catch(()=>{});await this.docker.request('DELETE',`/networks/${trialNetwork}`).catch(()=>{});}
         for (const volume of prepared ? [staging] : [staging, rollback]) await this.docker.request('DELETE', `/volumes/${volume}`).catch(() => {});
       }
+    });
+  }
+  async abortPrepared(id,env,hash,revision) {
+    return this.locked(this.names(id,env).key,async()=>{
+      const value=this.states[this.names(id,env).key];
+      if(value?.pending&&value.hash===hash&&value.revision===revision)await this.abortState(id,env);
     });
   }
   describe(id, env) {
@@ -234,6 +244,7 @@ export class ProjectLifecycle {
     return this.locked(names.key, async () => {
       const value = this.states[names.key];
       if (!value) throw new Error('No prepared project deployment');
+      await this.network(id, env);
       const info = await this.docker.inspect(value.containerId);
       if (!info.State.Running) await this.docker.request('POST', `/containers/${value.containerId}/start`);
       await this.health(value.containerId, names.network);
@@ -261,9 +272,12 @@ export class ProjectLifecycle {
     await this.clone(id, env, rollbackVolume, value.dataVolume, true);
     if (previous) {
       this.states[names.key] = previous;
-      if (previous.enabled) { await this.docker.request('POST', `/containers/${previous.containerId}/start`); await this.health(previous.containerId,names.network); }
     } else delete this.states[names.key];
-    await this.persist(); await this.docker.request('DELETE', `/volumes/${rollbackVolume}`).catch(() => {});
+    // Once data has been restored, persist that fact before health checks. A
+    // transient network failure must not cause a second restore over new data.
+    await this.persist();
+    if(previous?.enabled){await this.network(id,env);await this.docker.request('POST',`/containers/${previous.containerId}/start`).catch(error=>{if(error.dockerStatus!==304)throw error;});await this.health(previous.containerId,names.network);}
+    await this.docker.request('DELETE', `/volumes/${rollbackVolume}`).catch(() => {});
     return { ok: true };
   }
   async abort(id, env) { return this.locked(this.names(id, env).key, () => this.abortState(id, env)); }

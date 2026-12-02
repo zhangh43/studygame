@@ -66,6 +66,8 @@ chmod 600 .env
 
 `DATABASE_URL`, `WORKSPACE_ROOT`, and `PUBLISHED_ROOT` are supplied internally by Docker Compose and do not need production overrides.
 
+For Azure OpenAI, keep the custom Codex configuration outside the Git checkout, for example `/home/hubert/studygame-config/codex-config.toml`, and set `CODEX_CONFIG_PATH` to that absolute path in `.env`. The file must select `model_provider = "azure"` and define `[model_providers.azure]` with your Azure `base_url`, `env_key = "AZURE_OPENAI_API_KEY"`, and `wire_api = "responses"`. Setting the Azure key alone does not select the Azure provider; an empty configuration uses the standard OpenAI endpoint. Keep credentials in `.env`. After provider changes, wait for active generations to finish, then recreate both `app` and `project-runner` so both services use the same configuration.
+
 ## 4. Build and launch
 
 Choose HTTP/IP hosting in section 5 or HTTPS/domain hosting in section 6 and generate the three private service secrets first. The commands in this section use HTTPS/domain hosting; use section 5's launch commands for HTTP/IP hosting.
@@ -197,6 +199,8 @@ Before opening registration to the public:
 `DB_POOL_MAX=30` limits concurrent database queries, not logged-in users. Sessions and users do not hold dedicated connections, so 30 active users are supported; ordinary browsing usually uses a connection only for milliseconds. PostgreSQL retains 70 connections of headroom with `POSTGRES_MAX_CONNECTIONS=100`. If you add application replicas, the sum of every replica's pool must remain safely below the server limit.
 
 Codex processes are much heavier than database queries. `HARNESS_MAX_CONCURRENCY=4` allows four games to generate simultaneously on one VM and queues further requests. Tune this after observing VM memory, CPU, and Azure model rate limits. Two requests for the same game are never run simultaneously.
+
+Project SaaS generation has its own `PROJECT_GENERATION_CONCURRENCY` limit (default 2); `HARNESS_MAX_CONCURRENCY` applies only to games. `PROJECT_BUILD_CONCURRENCY` independently limits validation and deployment (default 2), so completed source does not wait behind model calls. For the current 16-core, 64 GB VM, generation is configured at 8 and builds at 4. The private runner control endpoint `GET /v1/queues` reports both active and waiting queues and requires the runner control token. Cancelled queued deployments are removed before they can modify a project.
 
 Generation logs are structured JSON and include a `traceId`, `jobId`, and `gameId`. The same trace ID appears in user-facing generation errors. Useful commands are:
 

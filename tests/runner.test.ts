@@ -57,6 +57,7 @@ test('failed builds and failed startup migrations preserve the last healthy app 
  const id=randomUUID(),value=await files();value['backend/server.mjs']=await readFile('tests/fixtures/isolated-server.mjs','utf8');
  const deployed=await api(`/v1/deploy/${id}/published`,{revision:1,files:value});assert.equal(deployed.response.status,200,JSON.stringify(deployed.body));assert.equal(deployed.body.enabled,false);
  assert.equal((await projectRequest(id,'published','/api/value')).status,503);
+ docker('network','disconnect',`${process.env.ISOLATION_PREFIX}-${id}-published-network`,process.env.ISOLATION_RUNNER_ID!);
  await api(`/v1/activate/${id}/published`,{});
  assert.equal((await projectRequest(id,'published','/api/value')).status,503);
  await api(`/v1/finalize/${id}/published`,{});
@@ -70,6 +71,7 @@ test('failed builds and failed startup migrations preserve the last healthy app 
  const changed={...value,'backend/server.mjs':value['backend/server.mjs']+"\ndb().prepare('UPDATE state SET value=?').run('candidate-data');"};
  const staged=await api(`/v1/deploy/${id}/published`,{revision:2,files:changed});assert.equal(staged.response.status,200,JSON.stringify(staged.body));
  assert.equal((await projectRequest(id,'published','/api/value')).status,503);
+ docker('network','disconnect',`${process.env.ISOLATION_PREFIX}-${id}-published-network`,process.env.ISOLATION_RUNNER_ID!);
  const rollback=await api(`/v1/abort/${id}/published`,{});assert.equal(rollback.response.status,200,JSON.stringify(rollback.body));
  assert.equal((await(await projectRequest(id,'published','/api/value')).json()).value,'preserve-me');
 });

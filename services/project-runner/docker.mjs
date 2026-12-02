@@ -6,6 +6,8 @@ export class Docker {
     const bytes = body === undefined ? undefined : Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body));
     return new Promise((resolve, reject) => {
       const request = http.request({ socketPath: this.socketPath, path: '/v1.47' + path, method, headers: bytes ? { 'Content-Type': Buffer.isBuffer(body) ? 'application/x-tar' : 'application/json', 'Content-Length': bytes.length } : {} }, response => {
+        response.on('error',reject);
+        response.on('aborted',()=>reject(new Error('Docker response was interrupted')));
         const chunks = []; let size = 0;
         response.on('data', chunk => { size += chunk.length; if (size > 160 * 1024 * 1024) { request.destroy(new Error('Docker response too large')); return; } chunks.push(chunk); });
         response.on('end', () => {
