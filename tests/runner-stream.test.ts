@@ -98,3 +98,47 @@ test('busy model generation cannot starve deployment; cancelled queued builds ne
   await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(stateDir,{recursive:true,force:true});
  }
 });
+
+test('both queues admit 40 simultaneous jobs and reject settings above 40',async()=>{
+ const stateDir=await mkdtemp(join(tmpdir(),'runner-forty-'));
+ let activeGenerations=0,activeBuilds=0;
+ const finishBuilds:Array<()=>void>=[];
+ const lifecycle={stateDir,prefix:'test',async load(){},
+  async generate(_id:string,_body:unknown,_emit:unknown,signal:AbortSignal){
+   activeGenerations++;
+   try{await new Promise<void>((_resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));}
+   finally{activeGenerations--;}
+  },
+  async deploy(id:string,_env:string,revision:number,_files:unknown,signal:AbortSignal){
+   activeBuilds++;
+   try{await new Promise<void>((resolve,reject)=>{finishBuilds.push(resolve);signal.addEventListener('abort',()=>reject(signal.reason),{once:true});});signal.throwIfAborted();return{hash:id,revision,pending:true};}
+   finally{activeBuilds--;}
+  },async abortPrepared(){},
+ };
+ const options={lifecycle,controlToken:'controller-test-token-at-least-24-chars',gatewayToken:'gateway-test-token-at-least-24-chars',generationConcurrency:40,buildConcurrency:40,heartbeatIntervalMs:100};
+ for(const key of ['generationConcurrency','buildConcurrency']){
+  for(const invalid of [0,41,80,1.5])await assert.rejects(createRunner({...options,[key]:invalid}),/concurrency must be 1–40/);
+ }
+ const {server}=await createRunner(options);
+ await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const address=server.address();assert.ok(address&&typeof address!=='string');const base=`http://127.0.0.1:${address.port}`;
+ const controllers:AbortController[]=[],readers:ReadableStreamDefaultReader<Uint8Array>[]=[],buildRequests:Promise<Response|null>[]=[];
+ const request=(route:string,body:unknown)=>{const abort=new AbortController();controllers.push(abort);return fetch(base+route,{method:'POST',headers:{authorization:`Bearer ${options.controlToken}`,'Content-Type':'application/json'},body:JSON.stringify(body),signal:abort.signal});};
+ try{
+  await Promise.all(Array.from({length:40},async()=>{const response=await request('/v1/generate/'+randomUUID(),{});assert.equal(response.status,200);const reader=response.body!.getReader();readers.push(reader);await reader.read();}));
+  for(let i=0;i<40;i++)buildRequests.push(request('/v1/deploy/'+randomUUID()+'/preview',{revision:1,files:{}}).catch(()=>null));
+  await until(()=>activeGenerations===40&&activeBuilds===40);
+  const response=await fetch(base+'/v1/queues',{headers:{authorization:`Bearer ${options.controlToken}`}});
+  const snapshot=await response.json();
+  assert.deepEqual([snapshot.generation.limit,snapshot.generation.active,snapshot.generation.pending],[40,40,0]);
+  assert.deepEqual([snapshot.build.limit,snapshot.build.active,snapshot.build.pending],[40,40,0]);
+  for(const finish of finishBuilds)finish();
+  for(const result of await Promise.all(buildRequests))assert.equal(result?.status,200);
+ }finally{
+  for(const finish of finishBuilds)finish();
+  for(const abort of controllers)abort.abort();
+  for(const reader of readers)void reader.cancel().catch(()=>{});
+  await Promise.allSettled(buildRequests);server.closeAllConnections();
+  await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(stateDir,{recursive:true,force:true});
+ }
+});

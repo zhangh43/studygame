@@ -2,7 +2,7 @@
 // wait behind another long model call before it can be checked and committed.
 export class WorkQueue {
   constructor(limit, name) {
-    if (!Number.isInteger(limit) || limit < 1 || limit > 16) throw new Error(`${name} concurrency must be 1–16`);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 40) throw new Error(`${name} concurrency must be 1–40`);
     this.limit=limit;this.name=name;this.running=new Set();this.waiters=[];
   }
   snapshot() {

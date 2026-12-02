@@ -200,7 +200,7 @@ Before opening registration to the public:
 
 Codex processes are much heavier than database queries. `HARNESS_MAX_CONCURRENCY=4` allows four games to generate simultaneously on one VM and queues further requests. Tune this after observing VM memory, CPU, and Azure model rate limits. Two requests for the same game are never run simultaneously.
 
-Project SaaS generation has its own `PROJECT_GENERATION_CONCURRENCY` limit (default 2); `HARNESS_MAX_CONCURRENCY` applies only to games. `PROJECT_BUILD_CONCURRENCY` independently limits validation and deployment (default 2), so completed source does not wait behind model calls. For the current 16-core, 64 GB VM, generation is configured at 8 and builds at 4. The private runner control endpoint `GET /v1/queues` reports both active and waiting queues and requires the runner control token. Cancelled queued deployments are removed before they can modify a project.
+Project SaaS generation has its own `PROJECT_GENERATION_CONCURRENCY` limit (default 2); `HARNESS_MAX_CONCURRENCY` applies only to games. `PROJECT_BUILD_CONCURRENCY` independently limits validation and deployment (default 2), so completed source does not wait behind model calls. Both limits accept integers from 1 through 40. The current deployment is configured at 40 for generation and 40 for builds. These are admission limits, not a guarantee of sustained throughput at full load. The private runner control endpoint `GET /v1/queues` reports both active and waiting queues and requires the runner control token. Cancelled queued deployments are removed before they can modify a project.
 
 Generation logs are structured JSON and include a `traceId`, `jobId`, and `gameId`. The same trace ID appears in user-facing generation errors. Useful commands are:
 
